@@ -1,0 +1,297 @@
+import 'dotenv/config';
+import express, { Request, Response } from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  CACHED_WEATHER_FORECAST,
+  CORRIDOR_CENTER,
+  WeatherDayForecast,
+} from './src/data/santoDomingoData.ts';
+import { classifyInamhiLitoral } from './src/sim/inamhi.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function fetchOpenMeteoForecast(): Promise<{
+  source: 'live' | 'cache';
+  days: (WeatherDayForecast & { inamhi: ReturnType<typeof classifyInamhiLitoral> })[];
+}> {
+  const url =
+    `https://api.open-meteo.com/v1/forecast?latitude=${CORRIDOR_CENTER.lat}&longitude=${CORRIDOR_CENTER.lon}` +
+    `&daily=precipitation_sum,rain_sum,precipitation_probability_max,wind_speed_10m_max` +
+    `&hourly=soil_moisture_0_to_7cm&timezone=America%2FGuayaquil&forecast_days=3`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (!resp.ok) {
+      throw new Error(`Open-Meteo status ${resp.status}`);
+    }
+
+    const json = (await resp.json()) as {
+      daily?: {
+        time?: string[];
+        precipitation_sum?: number[];
+        rain_sum?: number[];
+        precipitation_probability_max?: number[];
+        wind_speed_10m_max?: number[];
+      };
+      hourly?: {
+        soil_moisture_0_to_7cm?: number[];
+      };
+    };
+
+    const dates = json.daily?.time ?? [];
+    const precip = json.daily?.precipitation_sum ?? [];
+    const rain = json.daily?.rain_sum ?? [];
+    const probs = json.daily?.precipitation_probability_max ?? [];
+    const winds = json.daily?.wind_speed_10m_max ?? [];
+    const soilHourly = json.hourly?.soil_moisture_0_to_7cm ?? [];
+
+    if (dates.length < 3) {
+      throw new Error('Incomplete forecast payload');
+    }
+
+    const labels = ['Hoy (24h)', 'Mañana (+48h)', 'Pasado (+72h)'];
+    const days = [0, 1, 2].map((i) => {
+      // Average 24h volumetric soil moisture (0.15 - 0.50 m3/m3) mapped to 30% - 95% saturation
+      const slice = soilHourly.slice(i * 24, (i + 1) * 24).filter((v) => typeof v === 'number');
+      const avgVol = slice.length > 0 ? slice.reduce((a, b) => a + b, 0) / slice.length : 0.34;
+      const soilPct = Math.max(30, Math.min(95, Math.round(((avgVol - 0.12) / 0.34) * 65 + 30)));
+      const pMm = Math.round((precip[i] ?? 0) * 10) / 10;
+
+      return {
+        date: dates[i],
+        label: labels[i],
+        precipitationMm: pMm,
+        rainMm: Math.round((rain[i] ?? pMm) * 10) / 10,
+        probabilityPct: Math.round(probs[i] ?? 70),
+        windMaxKmh: Math.round(winds[i] ?? 15),
+        soilMoisturePct: soilPct,
+        inamhi: classifyInamhiLitoral(pMm),
+      };
+    });
+
+    return { source: 'live', days };
+  } catch {
+    return {
+      source: 'cache',
+      days: CACHED_WEATHER_FORECAST.map((d) => ({
+        ...d,
+        inamhi: classifyInamhiLitoral(d.precipitationMm),
+      })),
+    };
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '256kb' }));
+
+  app.get('/api/weather', async (_req: Request, res: Response) => {
+    const forecast = await fetchOpenMeteoForecast();
+    res.json({
+      ...forecast,
+      corridor: 'Santo Domingo, Río Pove',
+      updatedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/evacuation-plan', async (req: Request, res: Response) => {
+    const body = req.body as {
+      locationLabel?: string;
+      lat?: number;
+      lon?: number;
+      elevationM?: number;
+      depthM?: number;
+      scenarioLabel?: string;
+      riverRiseM?: number;
+      inamhiLabel?: string;
+      rain24hMm?: number;
+      soilSaturationPct?: number;
+      culvertBlockagePct?: number;
+      shelterName?: string;
+      shelterAddress?: string;
+      distanceM?: number;
+      walkMinutes?: number;
+      streetsUsed?: string[];
+      upcomingSummary?: string;
+    };
+
+    if (
+      typeof body.lat !== 'number' ||
+      typeof body.lon !== 'number' ||
+      typeof body.depthM !== 'number' ||
+      !body.shelterName
+    ) {
+      res.status(400).json({
+        error: 'Datos de ubicación o refugio incompletos para generar el plan de evacuación.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Falta configurar la clave del servicio en Settings > Secrets para generar el plan de evacuación.',
+      });
+      return;
+    }
+
+    const prompt = [
+      `Eres un especialista en gestión de riesgos y evacuación comunitaria en Santo Domingo de los Tsáchilas, Ecuador (Barrio Zaracay y corredor del Río Pove).`,
+      `Redacta un plan de evacuación claro, directo y accionable en español para una familia ubicada en este punto:`,
+      `- Ubicación / sector: ${body.locationLabel ?? 'Punto seleccionado en el barrio'} (${body.lat.toFixed(5)}, ${body.lon.toFixed(5)})`,
+      `- Elevación del terreno: ${body.elevationM ?? 'N/D'} m s.n.m.`,
+      `- Escenario simulado: ${body.scenarioLabel ?? 'Personalizado'} (crecida del Río Pove: +${body.riverRiseM ?? 0} m)`,
+      `- Profundidad de agua estimada en el punto: ${body.depthM.toFixed(2)} m`,
+      `- Alerta INAMHI Región Litoral: ${body.inamhiLabel ?? 'N/D'} (${body.rain24hMm ?? 0} mm/24h, saturación de suelo ${body.soilSaturationPct ?? 0}%, obstrucción de alcantarillado/palizada ${body.culvertBlockagePct ?? 0}%)`,
+      `- Refugio seguro asignado (cota alta sin inundación): ${body.shelterName} (${body.shelterAddress ?? 'Santo Domingo'})`,
+      `- Distancia de ruta segura: ${body.distanceM ?? 0} m (~${body.walkMinutes ?? 0} min a pie)`,
+      `- Vías principales de la ruta calculada: ${(body.streetsUsed ?? []).join(', ') || 'Vías altas locales'}`,
+      `- Condiciones climáticas próximas (48-72h): ${body.upcomingSummary ?? 'Lluvias moderadas a fuertes previstas'}`,
+      `Reglas:`,
+      `1) En "summary" usa un tono concreto similar a: "Tu punto en [sector] registra [profundidad] m de agua en [escenario]. Sal por [calle] hacia [refugio], a [X] minutos a pie." Si la profundidad es < 0.15 m, indica claramente que la vivienda está en zona seca pero qué precaución tomar si sube el nivel.`,
+      `2) En "steps" entrega 3 o 4 pasos cortos y prácticos nombrando las calles reales y el refugio.`,
+      `3) En "climateOutlook" explica cómo impactan las próximas lluvias INAMHI y el nivel de saturación/palizada.`,
+      `4) En "safetyTip" da 1 recomendación esencial de autoprotección (corte eléctrico, documentos, no cruzar corrientes, ECU 911).`,
+      `5) No uses el carácter "·" en ningún campo.`,
+    ].join('\n');
+
+    try {
+      const schemaConfig = {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            urgencyLevel: {
+              type: Type.STRING,
+              description: 'Uno de: ZONA_SEGURA, PREVENTIVO, EVACUACION_INMEDIATA',
+            },
+            summary: {
+              type: Type.STRING,
+              description: 'Resumen directo en 1-2 oraciones claras para el ciudadano.',
+            },
+            steps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Lista de 3 a 4 pasos concretos de evacuación por calles reales.',
+            },
+            climateOutlook: {
+              type: Type.STRING,
+              description: 'Breve análisis acoplado a las próximas lluvias INAMHI y condiciones del cauce.',
+            },
+            safetyTip: {
+              type: Type.STRING,
+              description: 'Recomendación práctica de seguridad inmediata.',
+            },
+          },
+          required: ['urgencyLevel', 'summary', 'steps', 'climateOutlook', 'safetyTip'],
+        },
+      };
+
+      const attemptModels: { model: string; thinking?: ThinkingLevel }[] = [
+        { model: 'gemini-3.5-flash-lite' },
+        { model: 'gemini-4-hydrogen', thinking: ThinkingLevel.LOW },
+        { model: 'gemini-3.1-flash-lite' },
+        { model: 'gemini-3.5-flash-lite' },
+      ];
+
+      let lastErr: unknown = null;
+      let rawText = '';
+
+      for (let i = 0; i < attemptModels.length; i++) {
+        const candidate = attemptModels[i];
+        try {
+          const response = await ai.models.generateContent({
+            model: candidate.model,
+            contents: prompt,
+            config: {
+              ...(candidate.thinking
+                ? { thinkingConfig: { thinkingLevel: candidate.thinking } }
+                : {}),
+              ...schemaConfig,
+            },
+          });
+          rawText = (response.text ?? '').trim();
+          if (rawText) break;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const isAuthErr = /API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg);
+          if (isAuthErr || i === attemptModels.length - 1) {
+            throw err;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 450 * (i + 1)));
+        }
+      }
+
+      if (!rawText) {
+        throw lastErr ?? new Error('Respuesta vacía del servicio');
+      }
+
+      const cleanedJson = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      const parsed = JSON.parse(cleanedJson);
+      res.json({ plan: parsed });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Error generando el plan';
+      let friendlyMsg =
+        'El servicio de generación está temporalmente congestionado. Intenta nuevamente en unos segundos.';
+      if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(rawMsg)) {
+        friendlyMsg = 'Verifica la clave GEMINI_API_KEY en Settings > Secrets.';
+      } else if (/RESOURCE_EXHAUSTED|429/i.test(rawMsg)) {
+        friendlyMsg =
+          'Se alcanzó el límite temporal de solicitudes. Espera unos segundos e inténtalo de nuevo.';
+      }
+      res.status(502).json({
+        error: `No se pudo generar el plan de evacuación: ${friendlyMsg}`,
+      });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();
