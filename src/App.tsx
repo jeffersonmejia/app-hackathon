@@ -52,6 +52,8 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(false);
 
   const audioRef = useRef<ZaracayAmbientAudio | null>(null);
+  const cameraZoneRef = useRef<{ x: number; z: number }>({ x: 0, z: -0.5 });
+  const latestAudioStateRef = useRef({ rain24hMm: conditions.rain24hMm, riverRiseM: 2.0 });
 
   const [weatherDays, setWeatherDays] = useState<WeatherDayWithInamhi[]>(() =>
     CACHED_WEATHER_FORECAST.map((d) => ({
@@ -138,11 +140,16 @@ export default function App() {
   }, []);
 
   const hydrology = useMemo(() => computeHydrologySummary(conditions), [conditions]);
+  latestAudioStateRef.current = {
+    rain24hMm: conditions.rain24hMm,
+    riverRiseM: hydrology.riverRiseM,
+  };
 
   useEffect(() => {
     audioRef.current?.update({
       rain24hMm: conditions.rain24hMm,
       riverRiseM: hydrology.riverRiseM,
+      cameraPos: cameraZoneRef.current,
     });
   }, [conditions.rain24hMm, hydrology.riverRiseM]);
 
@@ -172,6 +179,7 @@ export default function App() {
       audioRef.current?.update({
         rain24hMm: conditions.rain24hMm,
         riverRiseM: hydrology.riverRiseM,
+        cameraPos: cameraZoneRef.current,
       });
     }
   };
@@ -435,6 +443,17 @@ export default function App() {
         onSelectCell={handleSelectCell}
         cameraPreset={cameraPreset}
         cameraTrigger={cameraTrigger}
+        onCameraZoneChange={(pos) => {
+          cameraZoneRef.current = pos;
+          audioRef.current?.update({
+            rain24hMm: latestAudioStateRef.current.rain24hMm,
+            riverRiseM: latestAudioStateRef.current.riverRiseM,
+            cameraPos: pos,
+          });
+        }}
+        onThunderStrike={(intensity, delaySec) => {
+          audioRef.current?.triggerThunderStrike(intensity, delaySec);
+        }}
       />
 
       <FloatingSimHud

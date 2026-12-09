@@ -395,6 +395,88 @@ test('Traffic light phases cycle cleanly and vehicles stop and wait behind RED s
   );
 });
 
+test('Spatial ambient zone weights, INAMHI storm thunder tiers, and new TuTi/bank landmarks validate cleanly', async () => {
+  const { computeInamhiStormParams, computeSpatialZoneWeights } = await import('./ambientAudio');
+  const { VEHICLE_TRAFFIC_ROUTES, ZARACAY_LANDMARKS } = await import('./waterSceneMath');
+  const { createOBB, isPointInsideAnyObstacle } = await import('./collisionGuard');
+
+  // 1. Spatial zone audio weights prioritize each respective acoustic zone
+  const parkWeights = computeSpatialZoneWeights(-12.5, -0.9);
+  assert.ok(
+    parkWeights.parkWeight > 0.9 && parkWeights.parkWeight > parkWeights.riverWeight,
+    `Expected Parque Zaracay to maximize parkWeight, got ${JSON.stringify(parkWeights)}`,
+  );
+
+  const riverWeights = computeSpatialZoneWeights(1.2, 2.1);
+  assert.ok(
+    riverWeights.riverWeight > 0.9 && riverWeights.riverWeight > parkWeights.riverWeight,
+    `Expected Río Pove channel to maximize riverWeight, got ${JSON.stringify(riverWeights)}`,
+  );
+
+  const aveWeights = computeSpatialZoneWeights(-2.0, -5.0);
+  assert.ok(
+    aveWeights.avenueWeight > 0.7,
+    `Expected Av. Quito arterial to have strong avenueWeight, got ${JSON.stringify(aveWeights)}`,
+  );
+
+  // 2. INAMHI Litoral storm lightning & thunder couple monotonically with rain intensity
+  const dryStorm = computeInamhiStormParams(8);
+  const altoStorm = computeInamhiStormParams(35);
+  const muyAltoStorm = computeInamhiStormParams(60);
+  const criticoStorm = computeInamhiStormParams(86);
+
+  assert.equal(dryStorm.lightningEnabled, false);
+  assert.equal(altoStorm.lightningEnabled, true);
+  assert.ok(muyAltoStorm.intervalSec < altoStorm.intervalSec);
+  assert.ok(criticoStorm.intervalSec < muyAltoStorm.intervalSec);
+  assert.ok(criticoStorm.intensity > altoStorm.intensity);
+
+  // 3. Both perimeter Tiendas TuTi plus Banco del Pacífico, Botica Santo Domingo & Banco Guayaquil exist and clear all traffic lanes
+  const requiredIds = [
+    'tuti_calazacon',
+    'tuti_29_mayo',
+    'banco_pacifico_quito',
+    'botica_sto_domingo',
+    'banco_guayaquil_pio_xii',
+  ];
+  for (const id of requiredIds) {
+    assert.ok(
+      ZARACAY_LANDMARKS.some((lm) => lm.id === id),
+      `Missing real-world landmark: ${id}`,
+    );
+  }
+
+  const terrain = buildSantoDomingoTerrain();
+  const project = (lat: number, lon: number) => {
+    const fx = (lon - terrain.bounds.lonMin) / (terrain.bounds.lonMax - terrain.bounds.lonMin);
+    const fz = (terrain.bounds.latMax - lat) / (terrain.bounds.latMax - terrain.bounds.latMin);
+    return { x: (fx - 0.5) * 35.0, z: (fz - 0.5) * 25.0 };
+  };
+
+  const newLandmarkOBBs = ZARACAY_LANDMARKS.filter((lm) => requiredIds.includes(lm.id)).map((lm) => {
+    const p = project(lm.lat, lm.lon);
+    return createOBB(lm.id, p.x, p.z, lm.widthM, lm.depthM, lm.yawRad);
+  });
+
+  for (const route of VEHICLE_TRAFFIC_ROUTES) {
+    for (let s = 0; s < route.points.length - 1; s++) {
+      const a = project(route.points[s][0], route.points[s][1]);
+      const b = project(route.points[s + 1][0], route.points[s + 1][1]);
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8;
+        const px = a.x + (b.x - a.x) * t;
+        const pz = a.z + (b.z - a.z) * t;
+        assert.equal(
+          isPointInsideAnyObstacle(px, pz, 0.18, newLandmarkOBBs),
+          false,
+          `Vehicle route ${route.id} segment ${s} overlapped one of the new landmarks!`,
+        );
+      }
+    }
+  }
+});
+
+
 
 
 

@@ -33,13 +33,16 @@ import {
   evaluateSignalState,
   stepTrafficVehicles,
 } from '../sim/trafficSim';
-import { createZaracayTextureBundle } from '../sim/proceduralTextures';
+import { createZaracayTextureBundle, ZaracayTextureBundle } from '../sim/proceduralTextures';
+import { computeInamhiStormParams } from '../sim/ambientAudio';
 import {
   PedestrianRig,
   TrafficLightRig,
   VehicleRig,
   buildDetailedBridgeGroup,
   buildDetailedLandmarkGroup,
+  buildEcologicalBoardwalkGroup,
+  buildGranizadoTentStandGroup,
   buildSeatedUrbanCharacterGroup,
   buildStreetVendorGroup,
   buildTrafficLightGroup,
@@ -73,6 +76,8 @@ interface TerrainViewport3DProps {
   onSelectCell: (row: number, col: number) => void;
   cameraPreset: CameraPresetId;
   cameraTrigger: number;
+  onCameraZoneChange?: (pos: { x: number; z: number }) => void;
+  onThunderStrike?: (intensity: number, delaySec: number) => void;
 }
 
 interface ProjectedLabel {
@@ -237,16 +242,17 @@ function hashSeed(n: number): number {
   return x - Math.floor(x);
 }
 
-function buildRedondelGroup(): THREE.Group {
+function buildRedondelGroup(textures: ZaracayTextureBundle): THREE.Group {
   const group = new THREE.Group();
   const kerbMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
+    color: 0xffffff,
+    map: textures.curbYellowBlack,
     roughness: 0.72,
     metalness: 0.05,
   });
-  const kerb = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.055, 8, 24), kerbMat);
+  const kerb = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.058, 8, 28), kerbMat);
   kerb.rotation.x = Math.PI / 2;
-  kerb.position.y = 0.04;
+  kerb.position.y = 0.042;
   group.add(kerb);
 
   const turfMat = new THREE.MeshStandardMaterial({
@@ -254,18 +260,47 @@ function buildRedondelGroup(): THREE.Group {
     roughness: 0.9,
     metalness: 0.02,
   });
-  const lawn = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.4, 0.06, 20), turfMat);
-  lawn.position.y = 0.03;
+  const lawn = new THREE.Mesh(new THREE.CylinderGeometry(0.41, 0.43, 0.068, 24), turfMat);
+  lawn.position.y = 0.034;
   group.add(lawn);
 
+  // Iconic Redondel Pío XII white curved perimeter metal guardrail ("baranda metálica blanca")
+  const whiteRailMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.38,
+    metalness: 0.35,
+  });
+  const topRail = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.012, 6, 28), whiteRailMat);
+  topRail.rotation.x = Math.PI / 2;
+  topRail.position.y = 0.165;
+  const midRail = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.009, 6, 28), whiteRailMat);
+  midRail.rotation.x = Math.PI / 2;
+  midRail.position.y = 0.115;
+  group.add(topRail, midRail);
+
+  const postGeo = new THREE.CylinderGeometry(0.009, 0.011, 0.14, 6);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const post = new THREE.Mesh(postGeo, whiteRailMat);
+    post.position.set(Math.cos(a) * 0.42, 0.105, Math.sin(a) * 0.42);
+    group.add(post);
+  }
+
+  // Central white commemorative pedestal + 2 ornamental palms + 2 lamps
   const monumentMat = new THREE.MeshStandardMaterial({
     color: 0xf1f5f9,
     roughness: 0.5,
     metalness: 0.15,
   });
-  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.34, 10), monumentMat);
-  pedestal.position.y = 0.22;
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.13, 0.36, 10), monumentMat);
+  pedestal.position.y = 0.23;
   group.add(pedestal);
+
+  for (const angle of [0.6, 3.74]) {
+    const palm = buildTropicalPalmGroup(0.62);
+    palm.position.set(Math.cos(angle) * 0.24, 0.06, Math.sin(angle) * 0.24);
+    group.add(palm);
+  }
   return group;
 }
 
@@ -368,6 +403,8 @@ export function TerrainViewport3D({
   onSelectCell,
   cameraPreset,
   cameraTrigger,
+  onCameraZoneChange,
+  onThunderStrike,
 }: TerrainViewport3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -376,6 +413,10 @@ export function TerrainViewport3D({
 
   const onSelectCellRef = useRef(onSelectCell);
   onSelectCellRef.current = onSelectCell;
+  const onCameraZoneChangeRef = useRef(onCameraZoneChange);
+  onCameraZoneChangeRef.current = onCameraZoneChange;
+  const onThunderStrikeRef = useRef(onThunderStrike);
+  onThunderStrikeRef.current = onThunderStrike;
 
   const sceneStateRef = useRef({
     terrain,
@@ -703,12 +744,13 @@ export function TerrainViewport3D({
       setOrthoLoaded(true);
     });
 
-    // 2. Detailed Concrete & Asphalt Bridges spanning Río Pove (with guardrails, markings & streetlamps)
+    // 2. Detailed Single-Span Post-Tensioned Río Pove Bridges (GAD yellow/lead-grey rails, yellow-black curbs & stone gabions)
     const bridgesGroup = new THREE.Group();
     const bridgeDeckAnchors: { x: number; z: number; deckY: number; radius: number }[] = [];
-    for (const b of BRIDGES) {
+    for (let bi = 0; bi < BRIDGES.length; bi++) {
+      const b = BRIDGES[bi];
       const p = sampleTerrainAt(b.lat, b.lon);
-      const grp = buildDetailedBridgeGroup(b.lengthScale, textures);
+      const grp = buildDetailedBridgeGroup(b.lengthScale, textures, bi === 0 ? 'toachi' : 'calazacon');
       const deckBaseY = p.y + 0.95;
       grp.position.set(p.x, deckBaseY, p.z);
       grp.rotation.y = b.rotationRad;
@@ -716,6 +758,29 @@ export function TerrainViewport3D({
       bridgeDeckAnchors.push({ x: p.x, z: p.z, deckY: deckBaseY + 0.145, radius: 1.55 * b.lengthScale });
     }
     scene.add(bridgesGroup);
+
+    // 2a-pre. Caminería Ecológica Río Pove (varnished wooden plank walkway on steel pilings along Zaracay bank)
+    const boardwalkWestCoords: [number, number][] = [
+      [-0.25516, -79.16578],
+      [-0.25534, -79.16624],
+      [-0.25556, -79.16674],
+      [-0.25578, -79.16725],
+      [-0.25602, -79.16778],
+    ];
+    const boardwalkEastCoords: [number, number][] = [
+      [-0.25484, -79.16455],
+      [-0.25466, -79.16398],
+      [-0.25450, -79.16342],
+    ];
+    const boardwalkWest = buildEcologicalBoardwalkGroup(
+      boardwalkWestCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
+      textures,
+    );
+    const boardwalkEast = buildEcologicalBoardwalkGroup(
+      boardwalkEastCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
+      textures,
+    );
+    scene.add(boardwalkWest, boardwalkEast);
 
     const resolveSurfaceYForMover = (wx: number, wz: number, isBridgeCorridor: boolean): number => {
       const groundY = sampleGroundYAtWorld(wx, wz);
@@ -788,10 +853,10 @@ export function TerrainViewport3D({
     ];
 
     const redondelPos = sampleTerrainAt(-0.25742, -79.16532);
-    const redondelGrp = buildRedondelGroup();
+    const redondelGrp = buildRedondelGroup(textures);
     redondelGrp.position.set(redondelPos.x, redondelPos.y + 0.01, redondelPos.z);
     landmarksGroup.add(redondelGrp);
-    const redondelObb = createOBB('redondel_pio_xii', redondelPos.x, redondelPos.z, 0.9, 0.9, 0);
+    const redondelObb = createOBB('redondel_pio_xii', redondelPos.x, redondelPos.z, 0.95, 0.95, 0);
     nonParkLandmarkObstacles.push(redondelObb);
     buildingReservedObstacles.push(redondelObb);
 
@@ -1330,6 +1395,82 @@ export function TerrainViewport3D({
     }
     scene.add(splashMesh);
 
+    // 8b. 3D Jagged Forked Storm Lightning Bolt (coupled directly to INAMHI alert tiers & audio thunder)
+    const LIGHTNING_SEGMENTS = 18;
+    const lightningPositions = new Float32Array(LIGHTNING_SEGMENTS * 2 * 3);
+    const lightningGeo = new THREE.BufferGeometry();
+    lightningGeo.setAttribute('position', new THREE.BufferAttribute(lightningPositions, 3));
+    const lightningMat = new THREE.LineBasicMaterial({
+      color: 0xeef6ff,
+      transparent: true,
+      opacity: 0,
+      fog: false,
+      depthWrite: false,
+    });
+    const lightningBoltMesh = new THREE.LineSegments(lightningGeo, lightningMat);
+    lightningBoltMesh.frustumCulled = false;
+    lightningBoltMesh.visible = false;
+    scene.add(lightningBoltMesh);
+
+    let nextLightningTimeSec = 2.6;
+    let activeLightningStartSec = -10;
+    let activeLightningIntensity = 0;
+
+    const rebuildLightningBolt = (seed: number) => {
+      const posAttr = lightningGeo.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      // Place bolt high in the dramatic storm sky across the horizon so it's visible from panoramic & bridge views
+      const baseX = (hashSeed(seed * 7.3) - 0.5) * 34;
+      const baseZ = -18 - hashSeed(seed * 11.1) * 18;
+      let curX = baseX;
+      let curY = 17.5;
+      let curZ = baseZ;
+      let segIdx = 0;
+      const mainSteps = 12;
+
+      for (let i = 0; i < mainSteps && segIdx < LIGHTNING_SEGMENTS; i++) {
+        const nextX = curX + (hashSeed(seed * 19.3 + i * 3.7) - 0.5) * 2.4;
+        const nextY = curY - 1.25 - hashSeed(seed * 5.9 + i * 2.1) * 0.35;
+        const nextZ = curZ + (hashSeed(seed * 13.7 + i * 4.3) - 0.5) * 1.4;
+        const o = segIdx * 6;
+        arr[o] = curX;
+        arr[o + 1] = curY;
+        arr[o + 2] = curZ;
+        arr[o + 3] = nextX;
+        arr[o + 4] = nextY;
+        arr[o + 5] = nextZ;
+        segIdx++;
+
+        // Add 2 jagged secondary branch forks off upper-mid joints
+        if ((i === 3 || i === 6) && segIdx + 2 < LIGHTNING_SEGMENTS) {
+          let bx = nextX;
+          let by = nextY;
+          let bz = nextZ;
+          const bDir = i === 3 ? 1 : -1;
+          for (let k = 0; k < 3 && segIdx < LIGHTNING_SEGMENTS; k++) {
+            const nbx = bx + bDir * (0.9 + hashSeed(seed * 31 + i + k) * 0.9);
+            const nby = by - 0.95 - hashSeed(seed * 23 + k) * 0.45;
+            const nbz = bz + (hashSeed(seed * 17 + k) - 0.5) * 0.8;
+            const bo = segIdx * 6;
+            arr[bo] = bx;
+            arr[bo + 1] = by;
+            arr[bo + 2] = bz;
+            arr[bo + 3] = nbx;
+            arr[bo + 4] = nby;
+            arr[bo + 5] = nbz;
+            bx = nbx;
+            by = nby;
+            bz = nbz;
+            segIdx++;
+          }
+        }
+        curX = nextX;
+        curY = nextY;
+        curZ = nextZ;
+      }
+      posAttr.needsUpdate = true;
+    };
+
     // 9. Articulated Multi-Part 3D Pedestrians with Swinging Limbs & Rain Umbrellas
     const buildCurveFromSpec = (spec: MovingRouteSpec) => {
       const pts = spec.points.map(([lat, lon]) => {
@@ -1430,6 +1571,32 @@ export function TerrainViewport3D({
       vendorGrp.position.set(checked.x, groundY, checked.z);
       vendorGrp.rotation.y = vs.yaw;
       streetCharactersGroup.add(vendorGrp);
+    }
+
+    // 3 Iconic Parque Zaracay / Plaza Cívica Folding Canopy Tents + Granizados Shaved-Ice Carts
+    const granizadoTentSpecs: Array<{
+      ox: number;
+      oz: number;
+      yaw: number;
+      tentHex: number;
+      faceIdx: number;
+    }> = [
+      // Royal-blue granizados tent on open East-Central plaza promenade (clearly visible from Zaracay & Municipio!)
+      { ox: 0.58, oz: 0.22, yaw: Math.PI * 0.55, tentHex: 0x1d4ed8, faceIdx: 2 },
+      // Crisp white folding granizados tent on North-East Plaza Cívica promenade facing Edificio Municipal
+      { ox: 0.96, oz: -0.26, yaw: -Math.PI * 0.55, tentHex: 0xf8fafc, faceIdx: 0 },
+      // Vibrant red granizados tent on open South-West plaza walkway near Banco Pichincha
+      { ox: -0.42, oz: 0.58, yaw: Math.PI * 0.72, tentHex: 0xdc2626, faceIdx: 1 },
+    ];
+    for (const gt of granizadoTentSpecs) {
+      const tentGrp = buildGranizadoTentStandGroup({
+        tentHex: gt.tentHex,
+        faceTexture: textures.npcFaces[gt.faceIdx % textures.npcFaces.length],
+        bannerTexture: textures.granizadosBanner,
+      });
+      tentGrp.position.set(plazaPos.x + gt.ox, plazaPos.y + 0.036, plazaPos.z + gt.oz);
+      tentGrp.rotation.y = gt.yaw;
+      streetCharactersGroup.add(tentGrp);
     }
 
     // 6 Seated/Resting Urban Characters cleanly positioned on Parque Zaracay's 6 concrete benches
@@ -1565,6 +1732,7 @@ export function TerrainViewport3D({
     const startTimeMs = performance.now();
     let lastTimeMs = startTimeMs;
     let lastLabelSyncMs = 0;
+    let lastAudioSyncMs = 0;
     let frameId = 0;
     let disposed = false;
 
@@ -1699,17 +1867,44 @@ export function TerrainViewport3D({
         cp.sprite.scale.set(cp.baseScaleW * scaleMul, cp.baseScaleH * scaleMul, 1);
       }
 
-      // Subtle distant tropical storm lightning flash during heavy El Niño downpours
-      if (curRain >= 70) {
-        const stormCycle = elapsedSec % 8.4;
-        const flashPulse =
-          stormCycle > 7.95 && stormCycle < 8.12
-            ? Math.sin(((stormCycle - 7.95) / 0.17) * Math.PI) * 0.28
-            : 0;
-        skyUniforms.uFlash.value = flashPulse;
-        hemiLight.intensity = atmo.ambientIntensity + flashPulse * 1.4;
+      // Realistic Santo Domingo INAMHI-coupled electrical storm (3D forked lightning + synchronized thunder)
+      const storm = computeInamhiStormParams(curRain);
+      if (storm.lightningEnabled) {
+        if (elapsedSec >= nextLightningTimeSec) {
+          activeLightningStartSec = elapsedSec;
+          activeLightningIntensity = storm.intensity;
+          rebuildLightningBolt(Math.floor(elapsedSec * 13.7));
+          const jitter = 0.72 + hashSeed(elapsedSec * 5.3) * 0.56;
+          nextLightningTimeSec = elapsedSec + storm.intervalSec * jitter;
+          // Speed-of-sound delay (~0.38s close intense storm to ~1.05s distant storm)
+          const thunderDelaySec = 0.38 + (1 - storm.intensity) * 0.65 + hashSeed(elapsedSec * 9.1) * 0.25;
+          onThunderStrikeRef.current?.(storm.intensity, thunderDelaySec);
+        }
+        const dtStrike = elapsedSec - activeLightningStartSec;
+        if (dtStrike >= 0 && dtStrike < 0.36) {
+          // Authentic double-stroke lightning flicker (bright strike -> brief dip -> secondary re-strike)
+          const strokeA = dtStrike < 0.11 ? Math.sin((dtStrike / 0.11) * Math.PI) : 0;
+          const strokeB =
+            dtStrike > 0.14 && dtStrike < 0.34
+              ? Math.sin(((dtStrike - 0.14) / 0.2) * Math.PI) * 0.78
+              : 0;
+          const flashNorm = Math.max(strokeA, strokeB) * activeLightningIntensity;
+          lightningBoltMesh.visible = flashNorm > 0.08;
+          lightningMat.opacity = Math.min(1, flashNorm * 1.35);
+          skyUniforms.uFlash.value = flashNorm * 0.42;
+          hemiLight.intensity = atmo.ambientIntensity + flashNorm * 2.1;
+        } else {
+          lightningBoltMesh.visible = false;
+          lightningMat.opacity = 0;
+          skyUniforms.uFlash.value = 0;
+          hemiLight.intensity = atmo.ambientIntensity;
+        }
       } else {
+        lightningBoltMesh.visible = false;
+        lightningMat.opacity = 0;
         skyUniforms.uFlash.value = 0;
+        hemiLight.intensity = atmo.ambientIntensity;
+        nextLightningTimeSec = elapsedSec + 1.8;
       }
 
       if (atmo.rainIntensity <= 0.015) {
@@ -1960,6 +2155,11 @@ export function TerrainViewport3D({
       if (now - lastLabelSyncMs > 125) {
         lastLabelSyncMs = now;
         projectLabels();
+      }
+
+      if (now - lastAudioSyncMs > 250) {
+        lastAudioSyncMs = now;
+        onCameraZoneChangeRef.current?.({ x: controls.target.x, z: controls.target.z });
       }
 
       if (isSoftwareGl) {
@@ -2255,6 +2455,8 @@ export function TerrainViewport3D({
       rainMat.dispose();
       splashGeo.dispose();
       splashMat.dispose();
+      lightningGeo.dispose();
+      lightningMat.dispose();
       renderer.dispose();
     };
   }, [terrain]);

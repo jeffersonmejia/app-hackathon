@@ -51,7 +51,11 @@ export interface LandmarkStructureSpec {
     | 'banco_pichincha'
     | 'zaracay_commercial'
     | 'municipality'
-    | 'plaza_monument';
+    | 'plaza_monument'
+    | 'tuti_store'
+    | 'banco_pacifico'
+    | 'botica_sto_domingo'
+    | 'banco_guayaquil';
 }
 
 export interface MovingRouteSpec {
@@ -129,17 +133,69 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
     kind: 'municipality',
   },
   {
-    id: 'comercio_av_quito_1',
-    name: 'Edificio Comercial Av. Quito',
-    lat: -0.25442,
-    lon: -79.16725,
+    id: 'banco_pacifico_quito',
+    name: 'Banco del Pacífico (Av. Quito 127)',
+    lat: -0.25418,
+    lon: -79.16736,
     widthM: 0.88,
     depthM: 0.62,
-    heightM: 0.92,
-    roofHex: 0x64748b,
-    wallHex: 0xe2e4df,
+    heightM: 0.96,
+    roofHex: 0x94a3b8,
+    wallHex: 0xcbd5e1,
     yawRad: 0.66,
-    kind: 'courtyard',
+    kind: 'banco_pacifico',
+  },
+  {
+    id: 'botica_sto_domingo',
+    name: 'Botica Santo Domingo (Av. Quito × Av. Tsáchilas)',
+    lat: -0.25546,
+    lon: -79.16876,
+    widthM: 0.74,
+    depthM: 0.62,
+    heightM: 0.9,
+    roofHex: 0x64748b,
+    wallHex: 0xf8fafc,
+    yawRad: 0.04,
+    kind: 'botica_sto_domingo',
+  },
+  {
+    id: 'tuti_29_mayo',
+    name: 'Supermercado TuTi (Av. 29 de Mayo)',
+    lat: -0.25352,
+    lon: -79.16928,
+    widthM: 0.74,
+    depthM: 0.56,
+    heightM: 0.5,
+    roofHex: 0x0f4c9c,
+    wallHex: 0xf1f5f9,
+    yawRad: 0.02,
+    kind: 'tuti_store',
+  },
+  {
+    id: 'tuti_calazacon',
+    name: 'Supermercado TuTi (Av. Abraham Calazacón)',
+    lat: -0.25648,
+    lon: -79.16140,
+    widthM: 0.78,
+    depthM: 0.62,
+    heightM: 0.48,
+    roofHex: 0x0f4c9c,
+    wallHex: 0xf1f5f9,
+    yawRad: 0.04,
+    kind: 'tuti_store',
+  },
+  {
+    id: 'banco_guayaquil_pio_xii',
+    name: 'Banco Guayaquil (Redondel Pío XII)',
+    lat: -0.25702,
+    lon: -79.16582,
+    widthM: 0.82,
+    depthM: 0.62,
+    heightM: 0.72,
+    roofHex: 0xd91b7a,
+    wallHex: 0xf8fafc,
+    yawRad: 0.14,
+    kind: 'banco_guayaquil',
   },
   {
     id: 'comercio_av_quito_2',

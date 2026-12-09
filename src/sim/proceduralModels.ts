@@ -656,6 +656,154 @@ export function buildStreetVendorGroup(opts: {
 }
 
 /**
+ * Builds an authentic Parque Zaracay / Plaza Cívica folding canvas canopy tent (carpa plegable)
+ * in royal blue, white, or red with a metallic shaved-ice ("GRANIZADOS") cart, translucent ice block,
+ * colorful syrup bottles, "GRANIZADOS" front valence banner, and an articulated vendor NPC.
+ */
+export function buildGranizadoTentStandGroup(opts: {
+  tentHex: number;
+  faceTexture: THREE.CanvasTexture;
+  bannerTexture: THREE.CanvasTexture;
+}): THREE.Group {
+  const group = new THREE.Group();
+
+  const tentMat = new THREE.MeshStandardMaterial({
+    color: opts.tentHex,
+    roughness: 0.62,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.42,
+    metalness: 0.7,
+  });
+  const bannerMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: opts.bannerTexture,
+    roughness: 0.45,
+  });
+  const cartSteelMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    roughness: 0.32,
+    metalness: 0.68,
+  });
+  const iceMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.14,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 0.84,
+  });
+
+  // 4 slender folding-tent steel corner poles + foot plates (footprint ~0.34 x 0.30, height ~0.27)
+  const halfW = 0.165;
+  const halfD = 0.145;
+  const eaveY = 0.215;
+  const legGeo = new THREE.CylinderGeometry(0.0055, 0.006, eaveY, 6);
+  for (const sx of [-halfW, halfW]) {
+    for (const sz of [-halfD, halfD]) {
+      const leg = new THREE.Mesh(legGeo, frameMat);
+      leg.position.set(sx, eaveY * 0.5, sz);
+      group.add(leg);
+    }
+  }
+
+  // Pyramidal canvas canopy roof (4-sided cone rotated 45 deg to align squarely with poles)
+  const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.245, 0.092, 4), tentMat);
+  canopy.rotation.y = Math.PI / 4;
+  canopy.position.y = eaveY + 0.045;
+  group.add(canopy);
+
+  // Side canvas valence aprons + crisp "GRANIZADOS" banner along front (+Z) & back (-Z) eaves
+  const valenceSideGeo = new THREE.BoxGeometry(0.006, 0.036, halfD * 2.04);
+  for (const sx of [-halfW, halfW]) {
+    const sideApron = new THREE.Mesh(valenceSideGeo, tentMat);
+    sideApron.position.set(sx, eaveY - 0.015, 0);
+    group.add(sideApron);
+  }
+  const frontBanner = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.04, 0.044, 0.008), bannerMat);
+  frontBanner.position.set(0, eaveY - 0.016, halfD);
+  const backApron = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2.04, 0.036, 0.006), tentMat);
+  backApron.position.set(0, eaveY - 0.015, -halfD);
+  group.add(frontBanner, backApron);
+
+  // Metallic Granizados wheeled cart centered under the tent
+  const cartBody = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.075, 0.092), cartSteelMat);
+  cartBody.position.set(-0.02, 0.068, 0.03);
+  const cartStripe = new THREE.Mesh(
+    new THREE.BoxGeometry(0.164, 0.02, 0.095),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 }),
+  );
+  cartStripe.position.set(-0.02, 0.068, 0.03);
+  const cartGlass = new THREE.Mesh(
+    new THREE.BoxGeometry(0.135, 0.048, 0.074),
+    new THREE.MeshStandardMaterial({
+      color: 0xf0f9ff,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.58,
+    }),
+  );
+  cartGlass.position.set(-0.02, 0.128, 0.03);
+  // Translucent shaved-ice block inside glass vitrine
+  const iceBlock = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.034, 0.042), iceMat);
+  iceBlock.position.set(-0.048, 0.122, 0.03);
+  group.add(cartBody, cartStripe, cartGlass, iceBlock);
+
+  // 4 vibrant Ecuadorian granizado syrup bottles (mora, menta, maracuyá, chicle) atop counter
+  const syrupColors = [0xdc2626, 0x16a34a, 0xfacc15, 0x0ea5e9];
+  const bottleGeo = new THREE.CylinderGeometry(0.007, 0.0085, 0.032, 7);
+  for (let b = 0; b < syrupColors.length; b++) {
+    const bottle = new THREE.Mesh(
+      bottleGeo,
+      new THREE.MeshStandardMaterial({ color: syrupColors[b], roughness: 0.25 }),
+    );
+    bottle.position.set(0.005 + b * 0.017, 0.122, 0.032);
+    group.add(bottle);
+  }
+
+  // Two cart wheels
+  const wheelGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.012, 10);
+  wheelGeo.rotateX(Math.PI / 2);
+  for (const wz of [-0.018, 0.078]) {
+    const wheel = new THREE.Mesh(wheelGeo, TIRE_MAT);
+    wheel.position.set(-0.055, 0.026, wz);
+    group.add(wheel);
+  }
+
+  // Articulated granizado vendor NPC standing behind the cart facing customers (+Z)
+  const vendor = createRealisticPedestrianRig({
+    shirtHex: 0xf8fafc,
+    pantsHex: 0x1e293b,
+    skinHex: 0xd9a077,
+    umbrellaHex: 0x0284c7,
+    hasBackpack: false,
+    faceTexture: opts.faceTexture,
+    hairStyle: 1,
+  });
+  const apron = new THREE.Mesh(
+    new THREE.BoxGeometry(0.076, 0.1, 0.012),
+    new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.78 }),
+  );
+  apron.position.set(0, 0.136, 0.044);
+  vendor.group.add(apron);
+  vendor.leftArm.rotation.x = -0.38;
+  vendor.rightArm.rotation.x = -0.52;
+  vendor.group.scale.setScalar(0.45);
+  vendor.group.position.set(0.03, 0, -0.055);
+  group.add(vendor.group);
+
+  // Ground shadow under tent
+  const tentShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.34), CONTACT_SHADOW_MAT);
+  tentShadow.rotation.x = -Math.PI / 2;
+  tentShadow.position.y = 0.006;
+  group.add(tentShadow);
+
+  return group;
+}
+
+/**
  * Builds a realistically scaled (0.45) seated/resting urban park-bench character
  * with painted facial features, hooded sweatshirt/jacket, slouched seated posture,
  * and optional worn backpack or folded bundle resting beside them.
@@ -893,84 +1041,294 @@ function buildBroadParkTree(scale = 1.0, darkVariant = false): THREE.Group {
 }
 
 /**
- * Detailed concrete & asphalt Río Pove bridge (Puente Av. Río Toachi / Puente Calazacón)
+ * High-fidelity Santo Domingo Río Pove vehicular bridges matching real architectural specs:
+ * - 'toachi' (Puente Av. Río Toachi): single clear span on post-tensioned longitudinal concrete girders
+ *   (ZERO mid-channel piers blocking flood flow!), reinforced concrete abutments + grey stone gabion wing walls,
+ *   yellow-and-black painted safety curbs, GAD Municipal yellow & lead-grey double tubular metal railings,
+ *   and galvanized LED streetlamps along both sidewalks.
+ * - 'calazacon' (Puente Av. Abraham Calazacón): wider 4-lane arterial box-girder viaduct with raised central
+ *   median (parterre) + double-arm central LED lighting masts, yellow-and-black curbs, yellow/lead-grey rails,
+ *   and heavy concrete wing abutments.
  */
 export function buildDetailedBridgeGroup(
   lengthScale: number,
   textures: ZaracayTextureBundle,
+  variant: 'toachi' | 'calazacon' = 'toachi',
 ): THREE.Group {
   const group = new THREE.Group();
-  const deckLen = 2.65 * lengthScale;
+  const deckLen = 2.72 * lengthScale;
+  const isCalazacon = variant === 'calazacon';
+  const roadW = isCalazacon ? 1.24 : 1.06;
+  const walkW = 0.21;
+  const edgeX = roadW * 0.5 + walkW * 0.5;
+  const railX = roadW * 0.5 + walkW - 0.03;
 
   const deckMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.bridgeAsphalt,
-    roughness: 0.85,
+    roughness: 0.84,
     metalness: 0.06,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
-    color: 0xd1d5db,
+    color: 0xd4d8de,
     roughness: 0.82,
     metalness: 0.05,
   });
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.45,
-    metalness: 0.55,
+  const concreteDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa3af,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const curbSafetyMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: textures.curbYellowBlack,
+    roughness: 0.72,
+    metalness: 0.05,
+  });
+  // Authentic GAD Municipal Santo Domingo yellow + lead-grey tubular metal bridge railings
+  const railYellowMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.36,
+    metalness: 0.42,
+  });
+  const railLeadGreyMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    roughness: 0.42,
+    metalness: 0.62,
+  });
+  const galvPoleMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.34,
+    metalness: 0.72,
+  });
+  const gabionMat = new THREE.MeshStandardMaterial({
+    color: 0x6b7280,
+    roughness: 0.94,
+    metalness: 0.08,
   });
   const lampGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfffbeb,
-    emissive: 0xfde68a,
-    emissiveIntensity: 0.65,
+    emissive: 0xfef08a,
+    emissiveIntensity: 0.85,
     roughness: 0.2,
   });
 
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.14, deckLen), deckMat);
-  deck.position.y = 0.07;
+  // 1. Main asphalt roadway deck slab
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(roadW, 0.13, deckLen), deckMat);
+  deck.position.y = 0.065;
   group.add(deck);
 
-  const walkGeo = new THREE.BoxGeometry(0.18, 0.18, deckLen);
-  const walkL = new THREE.Mesh(walkGeo, concreteMat);
-  walkL.position.set(-0.56, 0.09, 0);
-  const walkR = new THREE.Mesh(walkGeo, concreteMat);
-  walkR.position.set(0.56, 0.09, 0);
-  group.add(walkL, walkR);
+  // 2. Post-tensioned longitudinal concrete girders underneath (single clear span — NO mid-channel piers!)
+  const girderCount = isCalazacon ? 4 : 3;
+  const girderGeo = new THREE.BoxGeometry(isCalazacon ? 0.18 : 0.13, 0.24, deckLen * 0.96);
+  for (let g = 0; g < girderCount; g++) {
+    const frac = g / (girderCount - 1) - 0.5;
+    const girder = new THREE.Mesh(girderGeo, concreteDarkMat);
+    girder.position.set(frac * (roadW * 0.76), -0.11, 0);
+    group.add(girder);
+  }
+  // Transverse concrete diaphragms stiffening the underside girders
+  const diaphragmGeo = new THREE.BoxGeometry(roadW + walkW * 1.6, 0.16, 0.1);
+  for (const dz of [-deckLen * 0.32, 0, deckLen * 0.32]) {
+    const diag = new THREE.Mesh(diaphragmGeo, concreteDarkMat);
+    diag.position.set(0, -0.08, dz);
+    group.add(diag);
+  }
 
-  const railGeo = new THREE.BoxGeometry(0.05, 0.05, deckLen);
-  for (const sx of [-0.63, 0.63]) {
-    const topRail = new THREE.Mesh(railGeo, metalMat);
-    topRail.position.set(sx, 0.34, 0);
-    const midRail = new THREE.Mesh(railGeo, metalMat);
-    midRail.position.set(sx, 0.25, 0);
-    group.add(topRail, midRail);
+  // 3. Raised concrete pedestrian sidewalks + yellow-and-black painted safety inner curbs
+  const walkGeo = new THREE.BoxGeometry(walkW, 0.18, deckLen);
+  const curbGeo = new THREE.BoxGeometry(0.055, 0.19, deckLen);
+  for (const sign of [-1, 1]) {
+    const walk = new THREE.Mesh(walkGeo, concreteMat);
+    walk.position.set(sign * edgeX, 0.095, 0);
+    const curb = new THREE.Mesh(curbGeo, curbSafetyMat);
+    curb.position.set(sign * (roadW * 0.5 + 0.025), 0.102, 0);
+    group.add(walk, curb);
+  }
 
-    const postCount = 6;
+  // 4. GAD Municipal Yellow & Lead-Grey Double Tubular Metal Railings + Low Concrete Parapet Plinth
+  const plinthGeo = new THREE.BoxGeometry(0.065, 0.075, deckLen);
+  const tubeGeo = new THREE.CylinderGeometry(0.017, 0.017, deckLen, 8);
+  tubeGeo.rotateX(Math.PI / 2);
+  const postGeo = new THREE.BoxGeometry(0.042, 0.24, 0.042);
+
+  for (const sign of [-1, 1]) {
+    const sx = sign * railX;
+    const plinth = new THREE.Mesh(plinthGeo, concreteMat);
+    plinth.position.set(sx, 0.21, 0);
+    const topYellowTube = new THREE.Mesh(tubeGeo, railYellowMat);
+    topYellowTube.position.set(sx, 0.37, 0);
+    const midGreyTube = new THREE.Mesh(tubeGeo, railLeadGreyMat);
+    midGreyTube.position.set(sx, 0.295, 0);
+    group.add(plinth, topYellowTube, midGreyTube);
+
+    const postCount = 9;
     for (let p = 0; p < postCount; p++) {
-      const pz = (p / (postCount - 1) - 0.5) * (deckLen - 0.15);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.22, 0.05), concreteMat);
-      post.position.set(sx, 0.24, pz);
+      const pz = (p / (postCount - 1) - 0.5) * (deckLen - 0.14);
+      const post = new THREE.Mesh(postGeo, p % 2 === 0 ? railLeadGreyMat : railYellowMat);
+      post.position.set(sx, 0.27, pz);
       group.add(post);
     }
   }
 
-  for (const pz of [-deckLen * 0.28, deckLen * 0.28]) {
-    for (const sx of [-0.62, 0.62]) {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.62, 6), metalMat);
-      pole.position.set(sx, 0.48, pz);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.018, 0.018), metalMat);
-      arm.position.set(sx - Math.sign(sx) * 0.07, 0.78, pz);
-      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.022, 0.035), lampGlowMat);
-      bulb.position.set(sx - Math.sign(sx) * 0.13, 0.765, pz);
-      group.add(pole, arm, bulb);
+  // 5. Lighting: Calazacón has central median (parterre) + double-arm LED masts; Toachi has bilateral galvanized LED poles
+  if (isCalazacon) {
+    const median = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, deckLen), curbSafetyMat);
+    median.position.set(0, 0.165, 0);
+    group.add(median);
+
+    for (const pz of [-deckLen * 0.26, deckLen * 0.26]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.025, 0.72, 7), galvPoleMat);
+      pole.position.set(0, 0.54, pz);
+      const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.02, 0.02), galvPoleMat);
+      crossArm.position.set(0, 0.89, pz);
+      for (const lx of [-0.15, 0.15]) {
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.036), lampGlowMat);
+        bulb.position.set(lx, 0.875, pz);
+        group.add(bulb);
+      }
+      group.add(pole, crossArm);
+    }
+  } else {
+    for (const pz of [-deckLen * 0.3, 0, deckLen * 0.3]) {
+      for (const sign of [-1, 1]) {
+        const sx = sign * (railX - 0.02);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.022, 0.64, 7), galvPoleMat);
+        pole.position.set(sx, 0.5, pz);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.018), galvPoleMat);
+        arm.position.set(sx - sign * 0.08, 0.81, pz);
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.02, 0.034), lampGlowMat);
+        bulb.position.set(sx - sign * 0.15, 0.796, pz);
+        group.add(pole, arm, bulb);
+      }
     }
   }
 
-  const pierMat = new THREE.MeshStandardMaterial({ color: 0x8f9aa6, roughness: 0.9 });
-  const pierGeo = new THREE.BoxGeometry(0.96, 1.9, 0.26);
-  for (const pz of [-deckLen * 0.34, deckLen * 0.34]) {
-    const pier = new THREE.Mesh(pierGeo, pierMat);
-    pier.position.set(0, -0.88, pz);
-    group.add(pier);
+  // 6. Bank-Side Reinforced Concrete End Abutments (estribos) + Stone Gabion Wing Walls (gaviones)
+  // Positioned cleanly at the extreme riverbanks (z = +/- deckLen * 0.48) leaving the Río Pove channel wide open!
+  const abutmentGeo = new THREE.BoxGeometry(roadW + walkW * 2.1, 1.95, 0.36);
+  const gabionTierGeo = new THREE.BoxGeometry(0.28, 0.36, 0.56);
+  for (const zSign of [-1, 1]) {
+    const az = zSign * (deckLen * 0.47);
+    const abutment = new THREE.Mesh(abutmentGeo, concreteDarkMat);
+    abutment.position.set(0, -0.96, az);
+    group.add(abutment);
+
+    // Stepped grey stone gabion retaining wing walls flanking both sides of each abutment
+    for (const xSign of [-1, 1]) {
+      for (let tier = 0; tier < 2; tier++) {
+        const gabion = new THREE.Mesh(gabionTierGeo, gabionMat);
+        gabion.position.set(
+          xSign * (roadW * 0.5 + walkW + 0.14 + tier * 0.08),
+          -0.28 - tier * 0.34,
+          az - zSign * (0.14 + tier * 0.1),
+        );
+        group.add(gabion);
+      }
+    }
+  }
+
+  return group;
+}
+
+/**
+ * Builds the "Caminería Ecológica Río Pove" elevated varnished wooden boardwalk ("madera barnizada")
+ * running along the Barrio Zaracay riverbank on dark metal pilings, complete with wooden handrails,
+ * steel posts, and low warm pedestrian bollard lamps.
+ */
+export function buildEcologicalBoardwalkGroup(
+  points: Array<{ x: number; y: number; z: number }>,
+  textures: ZaracayTextureBundle,
+): THREE.Group {
+  const group = new THREE.Group();
+  if (points.length < 2) return group;
+
+  const woodDeckMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: textures.woodBoardwalk,
+    roughness: 0.68,
+    metalness: 0.05,
+  });
+  const woodRailMat = new THREE.MeshStandardMaterial({
+    color: 0x7c4a21,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.48,
+    metalness: 0.65,
+  });
+  const bollardGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfffbeb,
+    emissive: 0xfde68a,
+    emissiveIntensity: 0.9,
+    roughness: 0.25,
+  });
+
+  const deckWidth = 0.24;
+  const railHalfW = deckWidth * 0.46;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 0.05) continue;
+
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5 + 0.14;
+    const midZ = (a.z + b.z) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+    const pitch = -Math.atan2(dy, segLen);
+
+    const segGroup = new THREE.Group();
+    segGroup.position.set(midX, midY, midZ);
+    segGroup.rotation.order = 'YXZ';
+    segGroup.rotation.y = yaw;
+    segGroup.rotation.x = pitch;
+
+    // Varnished wooden plank walkway deck
+    const plankDeck = new THREE.Mesh(new THREE.BoxGeometry(deckWidth, 0.032, segLen + 0.03), woodDeckMat);
+    segGroup.add(plankDeck);
+
+    // Side dark steel longitudinal stringer beams
+    for (const sx of [-railHalfW, railHalfW]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, segLen + 0.02), steelMat);
+      beam.position.set(sx, -0.03, 0);
+      segGroup.add(beam);
+
+      // Wooden top handrail + mid bar
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, segLen + 0.02), woodRailMat);
+      topRail.position.set(sx, 0.135, 0);
+      const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, segLen + 0.02), woodRailMat);
+      midRail.position.set(sx, 0.075, 0);
+      segGroup.add(topRail, midRail);
+    }
+
+    // Steel support pilings down into riverbank + handrail posts at segment ends
+    for (const pz of [-segLen * 0.42, segLen * 0.42]) {
+      for (const sx of [-railHalfW, railHalfW]) {
+        const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.48, 6), steelMat);
+        piling.position.set(sx, -0.24, pz);
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.14, 0.018), steelMat);
+        post.position.set(sx, 0.07, pz);
+        segGroup.add(piling, post);
+      }
+    }
+
+    // Low warm LED bollard lamp every other segment on riverside edge
+    if (i % 2 === 0) {
+      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.11, 6), steelMat);
+      bollard.position.set(railHalfW + 0.012, 0.07, 0);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.024, 6), bollardGlowMat);
+      cap.position.set(railHalfW + 0.012, 0.13, 0);
+      segGroup.add(bollard, cap);
+    }
+
+    group.add(segGroup);
   }
 
   return group;
@@ -1868,6 +2226,175 @@ export function buildDetailedLandmarkGroup(
     roofS.position.set(0, spec.heightM + pitchH * 0.42, spec.depthM * 0.25);
     roofS.rotation.x = -0.22;
     group.add(roofN, roofS);
+  } else if (spec.kind === 'tuti_store') {
+    // Authentic Ecuadorian Supermercado TuTi (cobalt royal blue + yellow band + glass storefront + parking bay)
+    const frontMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.tutiFacade,
+      roughness: 0.46,
+      metalness: 0.12,
+    });
+    const sideBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x0f4c9c,
+      roughness: 0.56,
+      metalness: 0.1,
+    });
+    const yellowTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0x854d0e,
+      emissiveIntensity: 0.16,
+      roughness: 0.35,
+    });
+    const whiteSideMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 });
+    const parkingMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 });
+
+    // Main commercial store volume (front & back textured with crisp TuTi signage so visible from any angle!)
+    const storeBody = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM, spec.heightM, spec.depthM),
+      [frontMat, frontMat, whiteSideMat, whiteSideMat, frontMat, frontMat],
+    );
+    storeBody.position.y = spec.heightM * 0.5;
+    group.add(storeBody);
+
+    // Projecting royal-blue upper parapet fascia & bright yellow lower cornice band
+    const fascia = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.04, 0.12, spec.depthM * 1.04),
+      sideBlueMat,
+    );
+    fascia.position.y = spec.heightM + 0.04;
+    const yellowBand = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.055, 0.032, spec.depthM * 1.055),
+      yellowTrimMat,
+    );
+    yellowBand.position.y = spec.heightM - 0.02;
+    group.add(fascia, yellowBand);
+
+    // Rooftop commercial HVAC units + metal deck roof
+    const roofDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 0.96, 0.03, spec.depthM * 0.96),
+      zincMat,
+    );
+    roofDeck.position.y = spec.heightM + 0.085;
+    const hvac = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.07, 0.12),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.55 }),
+    );
+    hvac.position.set(-spec.widthM * 0.18, spec.heightM + 0.135, -spec.depthM * 0.1);
+    group.add(roofDeck, hvac);
+
+    // Compact front paved customer apron pad
+    const apron = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.08, 0.024, spec.depthM * 1.18),
+      parkingMat,
+    );
+    apron.position.set(0, 0.012, 0.02);
+    group.add(apron);
+  } else if (spec.kind === 'banco_pacifico') {
+    // Banco del Pacífico (Av. Quito 127): 3-story brushed silver-grey Alucobond + corporate blue panels
+    const bpMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.bancoPacificoFacade,
+      roughness: 0.36,
+      metalness: 0.32,
+    });
+    const alucoMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.34,
+      metalness: 0.45,
+    });
+    const corpBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x0056a4,
+      roughness: 0.38,
+      metalness: 0.25,
+    });
+
+    const mainBox = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM, spec.heightM, spec.depthM),
+      [bpMat, alucoMat, alucoMat, alucoMat, bpMat, bpMat],
+    );
+    mainBox.position.y = spec.heightM * 0.5;
+    // Corporate blue vertical architectural fin & roof cornice trim
+    const blueFin = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, spec.heightM + 0.08, spec.depthM * 1.05),
+      corpBlueMat,
+    );
+    blueFin.position.set(-spec.widthM * 0.46, spec.heightM * 0.5 + 0.04, 0);
+    const roofParapet = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.04, 0.07, spec.depthM * 1.04),
+      alucoMat,
+    );
+    roofParapet.position.y = spec.heightM + 0.035;
+    const mechPenthouse = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 0.42, 0.14, spec.depthM * 0.44),
+      alucoMat,
+    );
+    mechPenthouse.position.set(spec.widthM * 0.12, spec.heightM + 0.12, -spec.depthM * 0.08);
+    group.add(mainBox, blueFin, roofParapet, mechPenthouse);
+  } else if (spec.kind === 'botica_sto_domingo') {
+    // Botica Santo Domingo (Esq. Av. Quito x Av. de los Tsáchilas): 3-story white & green corner pharmacy
+    const boticaMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.boticaFacade,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const greenMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.52 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
+
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM, spec.heightM, spec.depthM),
+      [boticaMat, boticaMat, whiteMat, whiteMat, boticaMat, boticaMat],
+    );
+    body.position.y = spec.heightM * 0.5;
+    // Projecting pharmacy-green corner awning above open ground-floor counter
+    const awning = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.08, 0.045, spec.depthM * 1.08),
+      greenMat,
+    );
+    awning.position.y = spec.heightM * 0.34;
+    const roofCap = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.03, 0.06, spec.depthM * 1.03),
+      greenMat,
+    );
+    roofCap.position.y = spec.heightM + 0.03;
+    const waterTank = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.065, 0.065, 0.1, 10),
+      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.5 }),
+    );
+    waterTank.position.set(-spec.widthM * 0.2, spec.heightM + 0.1, -spec.depthM * 0.14);
+    group.add(body, awning, roofCap, waterTank);
+  } else if (spec.kind === 'banco_guayaquil') {
+    // Banco Guayaquil (Redondel Pío XII): modern 2-story corporate magenta & white building
+    const bgMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.bancoGuayaquilFacade,
+      roughness: 0.38,
+      metalness: 0.22,
+    });
+    const magentaMat = new THREE.MeshStandardMaterial({
+      color: 0xd91b7a,
+      roughness: 0.38,
+      metalness: 0.18,
+    });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65 });
+
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM, spec.heightM, spec.depthM),
+      [bgMat, bgMat, whiteMat, whiteMat, bgMat, bgMat],
+    );
+    body.position.y = spec.heightM * 0.5;
+    // Signature magenta corporate roof fascia wrap + corner pillar
+    const topWrap = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * 1.04, 0.11, spec.depthM * 1.04),
+      magentaMat,
+    );
+    topWrap.position.y = spec.heightM + 0.04;
+    const cornerPillar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, spec.heightM + 0.1, 0.11),
+      magentaMat,
+    );
+    cornerPillar.position.set(-spec.widthM * 0.48, spec.heightM * 0.5 + 0.04, spec.depthM * 0.48);
+    group.add(body, topWrap, cornerPillar);
   } else {
     const glassWallMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,

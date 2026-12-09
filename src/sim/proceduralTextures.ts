@@ -31,6 +31,13 @@ export interface ZaracayTextureBundle {
   valleyGround: THREE.CanvasTexture;
   fallbackGround: THREE.CanvasTexture;
   vendorParasolStriped: THREE.CanvasTexture;
+  tutiFacade: THREE.CanvasTexture;
+  bancoPacificoFacade: THREE.CanvasTexture;
+  boticaFacade: THREE.CanvasTexture;
+  bancoGuayaquilFacade: THREE.CanvasTexture;
+  granizadosBanner: THREE.CanvasTexture;
+  woodBoardwalk: THREE.CanvasTexture;
+  curbYellowBlack: THREE.CanvasTexture;
   npcFaces: THREE.CanvasTexture[];
   dispose: () => void;
 }
@@ -1181,6 +1188,353 @@ function createVendorParasolTexture(maxAniso: number): THREE.CanvasTexture {
   return finalizeTexture(c, maxAniso, true);
 }
 
+/**
+ * Authentic Ecuadorian Supermercado TuTi storefront facade:
+ * Royal cobalt blue (#0f4c9c) fascia + bold yellow (#facc15) band, crisp "TuTi" signage,
+ * large glass entrance doors, roll-up shutter bay, and yellow promo posters.
+ */
+function createTutiFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 320);
+  // Lower clean light-grey/white concrete plinth & blue commercial siding
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(0, 0, 512, 320);
+
+  // Iconic deep royal-blue upper fascia band
+  ctx.fillStyle = '#0f4c9c';
+  ctx.fillRect(0, 0, 512, 124);
+
+  // Iconic bright yellow accent divider stripe below blue fascia
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, 118, 512, 18);
+
+  // Subtle blue side columns framing the storefront
+  ctx.fillStyle = '#0f4c9c';
+  ctx.fillRect(0, 136, 36, 184);
+  ctx.fillRect(476, 136, 36, 184);
+
+  // Crisp bold "TuTi" illuminated logo mark centered on the fascia
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  ctx.roundRect(148, 18, 216, 86, 16);
+  ctx.fill();
+  ctx.fillStyle = '#0f4c9c';
+  ctx.beginPath();
+  ctx.roundRect(156, 26, 200, 70, 12);
+  ctx.fill();
+
+  ctx.font = '900 58px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#facc15';
+  ctx.fillText('Tu', 222, 64);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Ti', 292, 64);
+
+  // Glass sliding entrance doors + interior bright grocery aisle glow
+  const glassGrad = ctx.createLinearGradient(54, 152, 54, 308);
+  glassGrad.addColorStop(0, '#1e3a5f');
+  glassGrad.addColorStop(0.45, '#3b6ea5');
+  glassGrad.addColorStop(1, '#1e293b');
+  ctx.fillStyle = glassGrad;
+  ctx.fillRect(54, 154, 246, 158);
+  // Aluminum mullions & sliding door frames
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(54, 154, 246, 158);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(136, 154, 6, 158);
+  ctx.fillRect(218, 154, 6, 158);
+
+  // Yellow-blue promotional poster windows on the right side
+  ctx.fillStyle = '#0f4c9c';
+  ctx.fillRect(320, 158, 136, 148);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(332, 172, 112, 48);
+  ctx.fillStyle = '#0f4c9c';
+  ctx.font = 'bold 20px Arial, sans-serif';
+  ctx.fillText('PRECIOS', 388, 198);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 17px Arial, sans-serif';
+  ctx.fillText('BAJOS', 388, 244);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(338, 264, 100, 26);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Banco del Pacífico (Av. Quito 127) facade:
+ * Silver-grey brushed Alucobond panels, corporate sky/navy blue bands, tinted glass windows,
+ * crisp "BANCO DEL PACÍFICO" header signage, and ground-floor ATM alcove bays.
+ */
+function createBancoPacificoFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  // Brushed silver-grey Alucobond cladding
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle vertical & horizontal Alucobond panel joints
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.25)';
+  ctx.lineWidth = 2;
+  for (let x = 0; x <= 512; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 512);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= 512; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+
+  // Corporate Banco del Pacífico cobalt-cyan header band
+  ctx.fillStyle = '#0056a4';
+  ctx.fillRect(0, 18, 512, 64);
+  ctx.fillStyle = '#00a1e4';
+  ctx.fillRect(0, 74, 512, 10);
+
+  // Stylized wave emblem + crisp white typography
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(48, 48, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 32px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BANCO DEL PACÍFICO', 80, 48);
+
+  // 2 upper stories of modern tinted reflective office windows
+  for (const wy of [118, 246]) {
+    const g = ctx.createLinearGradient(0, wy, 0, wy + 84);
+    g.addColorStop(0, '#0f2942');
+    g.addColorStop(0.5, '#1d4b75');
+    g.addColorStop(1, '#0c1f33');
+    ctx.fillStyle = g;
+    ctx.fillRect(28, wy, 456, 84);
+    ctx.fillStyle = '#94a3b8';
+    for (let mx = 28; mx <= 484; mx += 76) {
+      ctx.fillRect(mx, wy, 6, 84);
+    }
+  }
+
+  // Ground-floor glass lobby & blue ATM alcove frames
+  ctx.fillStyle = '#0056a4';
+  ctx.fillRect(24, 368, 464, 144);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(42, 384, 210, 128);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(274, 388, 88, 112);
+  ctx.fillRect(380, 388, 88, 112);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(286, 408, 64, 48);
+  ctx.fillRect(392, 408, 64, 48);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CAJEROS', 318, 400);
+  ctx.fillText('CAJEROS', 424, 400);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Botica Santo Domingo (esquina Av. Quito x Av. de los Tsáchilas):
+ * Classic 3-story white & pharmacy-green facade, horizontal red/white "BOTICA SANTO DOMINGO" banner,
+ * upper residential/office windows, and open sidewalk pharmacy counter below.
+ */
+function createBoticaFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  // Crisp white painted concrete stucco
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Classic pharmacy green horizontal cornice & pilaster accents
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(0, 0, 512, 22);
+  ctx.fillRect(0, 168, 512, 12);
+  ctx.fillRect(0, 326, 512, 16);
+
+  // Upper 2 floors traditional windows with light frames
+  for (const wy of [46, 204]) {
+    for (let i = 0; i < 4; i++) {
+      const wx = 32 + i * 118;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(wx, wy, 82, 92);
+      ctx.fillStyle = '#476885';
+      ctx.fillRect(wx + 6, wy + 6, 70, 80);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(wx + 39, wy + 4, 4, 84);
+      ctx.fillRect(wx + 4, wy + 44, 74, 4);
+    }
+  }
+
+  // Prominent red & white horizontal "BOTICA SANTO DOMINGO" sign above ground floor
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(14, 342, 484, 54);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(18, 346, 476, 46);
+
+  // Green pharmacy cross icon
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(30, 352, 34, 34);
+  ctx.fillStyle = '#16a34a';
+  ctx.fillRect(42, 356, 10, 26);
+  ctx.fillRect(34, 364, 26, 10);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 28px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BOTICA SANTO DOMINGO', 76, 370);
+
+  // Ground-floor open bright pharmacy counter & lit medicine shelving
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(22, 404, 468, 104);
+  ctx.fillStyle = '#fef9c3';
+  ctx.fillRect(34, 414, 444, 52);
+  // Subtle pharmacy counter desk & green stripe
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(34, 466, 444, 42);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(34, 466, 444, 8);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Banco Guayaquil (Redondel Pío XII corner):
+ * Modern 2-story corporate magenta/fuchsia (#d91b7a) & crisp white building with dark glass panes
+ * and illuminated "BANCO GUAYAQUIL" signage.
+ */
+function createBancoGuayaquilFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 384);
+  // Crisp white architectural shell
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 384);
+
+  // Bold iconic Banco Guayaquil magenta/fuchsia top & left corner wrap
+  ctx.fillStyle = '#d91b7a';
+  ctx.fillRect(0, 0, 512, 92);
+  ctx.fillRect(0, 0, 74, 384);
+
+  // Crisp white "BANCO GUAYAQUIL" header sign
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 34px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BANCO GUAYAQUIL', 94, 48);
+
+  // Modern 2nd-floor panoramic glass band
+  const g1 = ctx.createLinearGradient(0, 114, 0, 214);
+  g1.addColorStop(0, '#0f172a');
+  g1.addColorStop(0.55, '#273b54');
+  g1.addColorStop(1, '#111827');
+  ctx.fillStyle = g1;
+  ctx.fillRect(94, 114, 394, 100);
+  ctx.fillStyle = '#cbd5e1';
+  for (let mx = 94; mx <= 488; mx += 98) {
+    ctx.fillRect(mx, 114, 5, 100);
+  }
+
+  // Ground-floor double glass lobby & magenta ATM portal
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(94, 240, 260, 140);
+  ctx.fillStyle = '#d91b7a';
+  ctx.fillRect(374, 240, 114, 140);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(392, 264, 78, 54);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(402, 274, 58, 34);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Colorful Parque Zaracay shaved-ice ("GRANIZADOS") folding tent valence banner texture
+ */
+function createGranizadosBannerTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 96);
+  ctx.fillStyle = '#0ea5e9';
+  ctx.fillRect(0, 0, 512, 96);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, 0, 512, 10);
+  ctx.fillRect(0, 86, 512, 10);
+
+  // Cute stylized colorful granizado cups flanking the text
+  for (const cx of [54, 458]) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, 52);
+    ctx.lineTo(cx + 14, 52);
+    ctx.lineTo(cx + 9, 80);
+    ctx.lineTo(cx - 9, 80);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(cx - 6, 48, 10, Math.PI, 0);
+    ctx.fill();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(cx + 6, 48, 10, Math.PI, 0);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 44px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('GRANIZADOS', 256, 50);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Varnished tropical timber planks ("madera barnizada") for the Caminería Ecológica Río Pove
+ */
+function createWoodBoardwalkTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#8b5a2b';
+  ctx.fillRect(0, 0, 256, 256);
+
+  const plankH = 24;
+  for (let row = 0; row < 12; row++) {
+    const y = row * plankH;
+    const tone = 0.86 + hashSeed(row * 17.3) * 0.28;
+    ctx.fillStyle = `rgb(${Math.round(145 * tone)}, ${Math.round(92 * tone)}, ${Math.round(48 * tone)})`;
+    ctx.fillRect(0, y, 256, plankH - 3);
+    // Subtle wood grain streaks
+    ctx.fillStyle = 'rgba(58, 32, 12, 0.22)';
+    for (let g = 0; g < 4; g++) {
+      ctx.fillRect(0, y + 3 + g * 5, 256, 1.5);
+    }
+    // Dark gap seam between wooden planks
+    ctx.fillStyle = '#3b2314';
+    ctx.fillRect(0, y + plankH - 3, 256, 3);
+  }
+  return finalizeTexture(c, maxAniso, true, 1, 8, true);
+}
+
+/**
+ * Alternating yellow-and-black painted Ecuadorian municipal bridge & roundabout safety curb
+ */
+function createCurbYellowBlackTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 64);
+  const stripeW = 32;
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#facc15' : '#1e293b';
+    ctx.fillRect(i * stripeW, 0, stripeW, 64);
+  }
+  // Subtle concrete wear along top/bottom edge
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.fillRect(0, 0, 256, 6);
+  return finalizeTexture(c, maxAniso, true, 4, 1, true);
+}
+
 export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextureBundle {
   const facadeCommercial = createCommercialFacade(maxAnisotropy);
   const facadeResidential = createResidentialFacade(maxAnisotropy);
@@ -1211,6 +1565,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const valleyGround = createValleyGroundTexture(maxAnisotropy);
   const fallbackGround = createFallbackGroundTexture();
   const vendorParasolStriped = createVendorParasolTexture(maxAnisotropy);
+  const tutiFacade = createTutiFacadeTexture(maxAnisotropy);
+  const bancoPacificoFacade = createBancoPacificoFacadeTexture(maxAnisotropy);
+  const boticaFacade = createBoticaFacadeTexture(maxAnisotropy);
+  const bancoGuayaquilFacade = createBancoGuayaquilFacadeTexture(maxAnisotropy);
+  const granizadosBanner = createGranizadosBannerTexture(maxAnisotropy);
+  const woodBoardwalk = createWoodBoardwalkTexture(maxAnisotropy);
+  const curbYellowBlack = createCurbYellowBlackTexture(maxAnisotropy);
   const npcFaces = createNpcFaceTextures(maxAnisotropy);
 
   const all: THREE.Texture[] = [
@@ -1244,6 +1605,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     valleyGround,
     fallbackGround,
     vendorParasolStriped,
+    tutiFacade,
+    bancoPacificoFacade,
+    boticaFacade,
+    bancoGuayaquilFacade,
+    granizadosBanner,
+    woodBoardwalk,
+    curbYellowBlack,
     ...npcFaces,
   ];
 
@@ -1278,6 +1646,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     valleyGround,
     fallbackGround,
     vendorParasolStriped,
+    tutiFacade,
+    bancoPacificoFacade,
+    boticaFacade,
+    bancoGuayaquilFacade,
+    granizadosBanner,
+    woodBoardwalk,
+    curbYellowBlack,
     npcFaces,
     dispose: () => {
       for (const tex of all) {
