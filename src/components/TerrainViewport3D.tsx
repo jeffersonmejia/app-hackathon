@@ -47,10 +47,19 @@ import {
   buildStreetVendorGroup,
   buildTrafficLightGroup,
   buildTropicalPalmGroup,
+  createGabledRoofGeometry,
+  createLeafyFoliageClusterGeometry,
   createRealisticPedestrianRig,
   createRealisticVehicleRig,
+  createTropicalBushClusterGeometry,
 } from '../sim/proceduralModels';
 import { buildDetailedRoadNetworkGroup } from '../sim/roadNetworkBuilder';
+import {
+  BridgeDeckSpan,
+  BridgeSurfaceSample,
+  computeBridgeDeckSpan,
+  sampleBridgeSurfaceAt,
+} from '../sim/bridgeMath';
 import {
   BUILDING_FLOOR_HEIGHT,
   PED_MAX_SCALE,
@@ -60,8 +69,23 @@ import {
   VEHICLE_SCALE,
   createOBB,
   filterBuildingsOutsideCorridors,
+  getOBBCorners,
   resolveNonCollidingPosition,
 } from '../sim/collisionGuard';
+import {
+  AUTO_TOUR_STOPS,
+  Vec3Tuple,
+  evaluateAutoTourPose,
+  interpolateCameraPose,
+  sanitizeCameraGoal,
+} from '../sim/cameraTour';
+import { buildDetailedNeighborhoodHouses } from '../sim/urbanHouses';
+import {
+  computeRiverFlowVectorXZ,
+  evaluateBridgeHydraulicDamage,
+  evaluateTreeHydraulicResponse,
+  isVehicleSweptByFlood,
+} from '../sim/floodPhysics';
 
 export type CameraPresetId = 'panoramica' | 'zaracay' | 'municipio' | 'puente' | 'cenital';
 
@@ -76,6 +100,9 @@ interface TerrainViewport3DProps {
   onSelectCell: (row: number, col: number) => void;
   cameraPreset: CameraPresetId;
   cameraTrigger: number;
+  autoTourActive?: boolean;
+  onStopAutoTour?: () => void;
+  onTourStopChange?: (stop: { id: string; label: string; subtitle: string }) => void;
   onCameraZoneChange?: (pos: { x: number; z: number }) => void;
   onThunderStrike?: (intensity: number, delaySec: number) => void;
 }
@@ -87,14 +114,6 @@ interface ProjectedLabel {
   x: number;
   y: number;
   visible: boolean;
-}
-
-interface FlowParticleSeed {
-  t: number;
-  lateralNorm: number;
-  speedMul: number;
-  lengthScale: number;
-  phase: number;
 }
 
 interface VolumetricCloudPuff {
@@ -154,8 +173,8 @@ const ELEV_SCALE = 0.17;
 const TERRAIN_SEGMENTS = 95;
 const WATER_SEGMENTS_X = 127;
 const WATER_SEGMENTS_Z = 95;
-const FLOW_PARTICLE_COUNT = 260;
-const BOULDER_COUNT = 150;
+const BOULDER_COUNT = 165;
+const RIPARIAN_BUSH_COUNT = 260;
 const CLOUD_CLUSTER_COUNT = 22;
 const PUFFS_PER_CLOUD = 4;
 const RAIN_COUNT = 2200;
@@ -167,8 +186,8 @@ const CAMERA_PRESETS: Record<
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
   panoramica: { pos: [0, 14.5, 22.5], target: [0, 1.3, -0.5] },
-  zaracay: { pos: [-10.55, 5.25, -0.35], target: [-13.45, 3.92, -0.88] },
-  municipio: { pos: [-13.85, 4.95, 0.05], target: [-9.25, 4.55, -0.95] },
+  zaracay: { pos: [-10.25, 5.85, -0.25], target: [-13.45, 4.05, -0.88] },
+  municipio: { pos: [-12.65, 5.6, 0.55], target: [-9.35, 4.35, -0.85] },
   puente: { pos: [2.2, 6.4, 10.2], target: [0.3, 1.5, 0.8] },
   cenital: { pos: [0, 29.0, 0.2], target: [0, 1.2, 0] },
 };
@@ -180,7 +199,6 @@ const _colorB = new THREE.Color();
 const _curvePt = new THREE.Vector3();
 const _curveTan = new THREE.Vector3();
 const _lateralDir = new THREE.Vector3();
-const _lookTarget = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _sunDir = new THREE.Vector3();
 const _fogDay = new THREE.Color(0xcde2f3);
@@ -199,7 +217,7 @@ const PALM_LOCATIONS: [number, number, number][] = [
   [-0.25298, -79.1652, 1.1],
   [-0.25236, -79.1645, 1.05],
   [-0.25488, -79.16585, 1.05],
-  [-0.25462, -79.16555, 1.0],
+  [-0.25456, -79.16605, 1.0],
   [-0.2568, -79.1627, 1.15],
 ];
 
@@ -403,6 +421,9 @@ export function TerrainViewport3D({
   onSelectCell,
   cameraPreset,
   cameraTrigger,
+  autoTourActive = false,
+  onStopAutoTour,
+  onTourStopChange,
   onCameraZoneChange,
   onThunderStrike,
 }: TerrainViewport3DProps) {
@@ -413,6 +434,10 @@ export function TerrainViewport3D({
 
   const onSelectCellRef = useRef(onSelectCell);
   onSelectCellRef.current = onSelectCell;
+  const onStopAutoTourRef = useRef(onStopAutoTour);
+  onStopAutoTourRef.current = onStopAutoTour;
+  const onTourStopChangeRef = useRef(onTourStopChange);
+  onTourStopChangeRef.current = onTourStopChange;
   const onCameraZoneChangeRef = useRef(onCameraZoneChange);
   onCameraZoneChangeRef.current = onCameraZoneChange;
   const onThunderStrikeRef = useRef(onThunderStrike);
@@ -426,6 +451,7 @@ export function TerrainViewport3D({
     shelters,
     selectedPoint,
     route,
+    autoTourActive,
   });
   sceneStateRef.current = {
     terrain,
@@ -435,10 +461,12 @@ export function TerrainViewport3D({
     shelters,
     selectedPoint,
     route,
+    autoTourActive,
   };
 
   const updateDynamicSceneRef = useRef<(() => void) | null>(null);
   const animateCameraToRef = useRef<((preset: CameraPresetId) => void) | null>(null);
+  const setAutoTourActiveRef = useRef<((active: boolean) => void) | null>(null);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -744,28 +772,59 @@ export function TerrainViewport3D({
       setOrthoLoaded(true);
     });
 
-    // 2. Detailed Single-Span Post-Tensioned Río Pove Bridges (GAD yellow/lead-grey rails, yellow-black curbs & stone gabions)
+    // 2. Detailed Single-Span Post-Tensioned Graded Río Pove Bridges (matched seamlessly to both banks)
     const bridgesGroup = new THREE.Group();
-    const bridgeDeckAnchors: { x: number; z: number; deckY: number; radius: number }[] = [];
+    const bridgeSpans: BridgeDeckSpan[] = [];
+    const bridgeRenderEntries: Array<{
+      span: BridgeDeckSpan;
+      group: THREE.Group;
+      basePos: THREE.Vector3;
+      baseYaw: number;
+      smoothDamage: number;
+      status: 'intact' | 'stressed' | 'collapsed';
+    }> = [];
     for (let bi = 0; bi < BRIDGES.length; bi++) {
       const b = BRIDGES[bi];
       const p = sampleTerrainAt(b.lat, b.lon);
-      const grp = buildDetailedBridgeGroup(b.lengthScale, textures, bi === 0 ? 'toachi' : 'calazacon');
-      const deckBaseY = p.y + 0.95;
-      grp.position.set(p.x, deckBaseY, p.z);
-      grp.rotation.y = b.rotationRad;
+      const isCalazacon = b.id === 'puente_calazacon';
+      const isGalapagos = b.id === 'puente_galapagos';
+      const span = computeBridgeDeckSpan({
+        id: b.id,
+        centerX: p.x,
+        centerZ: p.z,
+        yawRad: b.rotationRad,
+        deckLength: 2.72 * b.lengthScale,
+        roadHalfWidth: isGalapagos ? 0.25 : isCalazacon ? 0.43 : 0.36,
+        totalHalfWidth: isGalapagos ? 0.42 : isCalazacon ? 0.63 : 0.56,
+        sampleGroundY: sampleGroundYAtWorld,
+        minRiverClearance: 0.56,
+        roadSurfaceOffset: 0.066,
+        approachLen: 0.85,
+      });
+      bridgeSpans.push(span);
+      const grp = buildDetailedBridgeGroup(span, textures, isCalazacon ? 'calazacon' : 'toachi');
+      grp.position.set(span.centerX, span.centerTopY, span.centerZ);
+      grp.rotation.order = 'YXZ';
+      grp.rotation.y = span.yawRad;
       bridgesGroup.add(grp);
-      bridgeDeckAnchors.push({ x: p.x, z: p.z, deckY: deckBaseY + 0.145, radius: 1.55 * b.lengthScale });
+      bridgeRenderEntries.push({
+        span,
+        group: grp,
+        basePos: new THREE.Vector3(span.centerX, span.centerTopY, span.centerZ),
+        baseYaw: span.yawRad,
+        smoothDamage: 0,
+        status: 'intact',
+      });
     }
     scene.add(bridgesGroup);
 
-    // 2a-pre. Caminería Ecológica Río Pove (varnished wooden plank walkway on steel pilings along Zaracay bank)
+    // 2a-pre. Caminería Ecológica Río Pove (varnished wooden plank walkway on plumb vertical steel pilings,
+    // cleanly placed along the riverside embankment clear of Av. Galápagos and all bridges)
     const boardwalkWestCoords: [number, number][] = [
-      [-0.25516, -79.16578],
-      [-0.25534, -79.16624],
-      [-0.25556, -79.16674],
-      [-0.25578, -79.16725],
-      [-0.25602, -79.16778],
+      [-0.25546, -79.16582],
+      [-0.25558, -79.16628],
+      [-0.25568, -79.16675],
+      [-0.25575, -79.16712],
     ];
     const boardwalkEastCoords: [number, number][] = [
       [-0.25484, -79.16455],
@@ -782,21 +841,21 @@ export function TerrainViewport3D({
     );
     scene.add(boardwalkWest, boardwalkEast);
 
-    const resolveSurfaceYForMover = (wx: number, wz: number, isBridgeCorridor: boolean): number => {
-      const groundY = sampleGroundYAtWorld(wx, wz);
+    const resolveSurfaceForMover = (
+      wx: number,
+      wz: number,
+      isBridgeCorridor: boolean,
+    ): BridgeSurfaceSample => {
       if (isBridgeCorridor) {
-        for (let b = 0; b < bridgeDeckAnchors.length; b++) {
-          const anchor = bridgeDeckAnchors[b];
-          const d = Math.hypot(wx - anchor.x, wz - anchor.z);
-          if (d < anchor.radius) {
-            // Smooth ramp transition onto & off the elevated bridge deck
-            const rampT = d < anchor.radius * 0.72 ? 1 : 1 - (d - anchor.radius * 0.72) / (anchor.radius * 0.28);
-            const smoothT = rampT * rampT * (3 - 2 * rampT);
-            return groundY * (1 - smoothT) + anchor.deckY * smoothT;
-          }
-        }
+        return sampleBridgeSurfaceAt(wx, wz, bridgeSpans, sampleGroundYAtWorld, 0.064);
       }
-      return groundY;
+      return {
+        y: sampleGroundYAtWorld(wx, wz) + 0.064,
+        onDeck: false,
+        inApproach: false,
+        slopeDZ: 0,
+        span: null,
+      };
     };
 
     // 2a. Detailed 3D Terrain-Conforming Street, Sidewalk, Street-Name, Crosswalk & Streetlamp Network
@@ -807,7 +866,7 @@ export function TerrainViewport3D({
         return { x: p.x, z: p.z };
       },
       sampleGroundY: sampleGroundYAtWorld,
-      sampleBridgeSurfaceY: (wx, wz) => resolveSurfaceYForMover(wx, wz, true),
+      bridgeSpans,
       textures,
       maxAnisotropy: maxAniso,
     });
@@ -822,24 +881,40 @@ export function TerrainViewport3D({
     for (const lm of ZARACAY_LANDMARKS) {
       const p = sampleTerrainAt(lm.lat, lm.lon);
       const grp = buildDetailedLandmarkGroup(lm, textures);
-      grp.position.set(p.x, p.y - 0.03, p.z);
-      landmarksGroup.add(grp);
-
       const obb = createOBB(lm.id, p.x, p.z, lm.widthM, lm.depthM, lm.yawRad);
-      buildingReservedObstacles.push(obb);
+
       if (lm.kind === 'plaza_monument') {
+        grp.position.set(p.x, p.y - 0.03, p.z);
         plazaPos = p;
       } else {
+        const corners = getOBBCorners(obb);
+        let maxCornerY = p.y;
+        for (const corner of corners) {
+          const cy = sampleGroundYAtWorld(corner.x, corner.z);
+          if (cy > maxCornerY) maxCornerY = cy;
+        }
+        // Seat building at uphill grade while concrete retaining plinth embeds deeply into downhill bank
+        const groundedY = Math.max(p.y, maxCornerY - 0.05) - 0.015;
+        grp.position.set(p.x, groundedY, p.z);
         nonParkLandmarkObstacles.push(obb);
       }
+
+      landmarksGroup.add(grp);
+      buildingReservedObstacles.push(obb);
     }
 
-    // Reserve bridge spans so no generic buildings spawn beneath/inside bridges
-    for (let bi = 0; bi < BRIDGES.length; bi++) {
-      const br = BRIDGES[bi];
-      const bp = sampleTerrainAt(br.lat, br.lon);
+    // Reserve full bridge decks + approach ramps so zero generic buildings spawn near bridge abutments
+    for (let bi = 0; bi < bridgeSpans.length; bi++) {
+      const sp = bridgeSpans[bi];
       buildingReservedObstacles.push(
-        createOBB(`bridge_${bi}`, bp.x, bp.z, 1.5, 2.9 * br.lengthScale, br.rotationRad),
+        createOBB(
+          `bridge_${bi}`,
+          sp.centerX,
+          sp.centerZ,
+          sp.totalHalfWidth * 2 + 0.42,
+          sp.deckLength + sp.approachLen * 1.15,
+          sp.yawRad,
+        ),
       );
     }
 
@@ -890,17 +965,48 @@ export function TerrainViewport3D({
       })),
     ];
 
-    // 3. Multi-Style Authentic Santo Domingo Urban Buildings (Commercial Av. Quito, Residential Zaracay, Modern Glass)
-    const rawUrbanBuildings = buildUrbanBuildingsList(REAL_BUILDINGS).map((b) => {
+    const isRiverOrBankCell = (wx: number, wz: number): boolean => {
+      const fx = Math.max(0, Math.min(1, wx / WORLD_WIDTH + 0.5));
+      const fz = Math.max(0, Math.min(1, wz / WORLD_DEPTH + 0.5));
+      const r0 = Math.max(0, Math.min(rows - 1, Math.round(fz * (rows - 1))));
+      const c0 = Math.max(0, Math.min(cols - 1, Math.round(fx * (cols - 1))));
+      for (let dr = -1; dr <= 1; dr++) {
+        const rr = r0 + dr;
+        if (rr < 0 || rr >= rows) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const cc = c0 + dc;
+          if (cc < 0 || cc >= cols) continue;
+          if (riverMask[rr * cols + cc] > 0) return true;
+        }
+      }
+      return false;
+    };
+
+    // 3. Real 3D Santo Domingo Neighborhood Houses (replacing flat satellite imagery across Zaracay Sur, Centro & Norte)
+    const rawUrbanBuildings = buildDetailedNeighborhoodHouses(
+      buildUrbanBuildingsList(REAL_BUILDINGS),
+    ).map((b) => {
       const pos = sampleTerrainAt(b.lat, b.lon);
       const wallH = b.floors * BUILDING_FLOOR_HEIGHT;
-      return { ...pos, ...b, wallH };
+      const obb = createOBB('tmp', pos.x, pos.z, b.widthScale, b.depthScale, b.yawRad);
+      const corners = getOBBCorners(obb);
+      let minCornerY = pos.y;
+      let maxCornerY = pos.y;
+      for (const corner of corners) {
+        const cy = sampleGroundYAtWorld(corner.x, corner.z);
+        if (cy < minCornerY) minCornerY = cy;
+        if (cy > maxCornerY) maxCornerY = cy;
+      }
+      const wallBaseY = Math.max(pos.y - 0.02, maxCornerY - 0.04);
+      return { ...pos, ...b, wallH, minCornerY, maxCornerY, wallBaseY };
     });
+
     const buildingMeta = filterBuildingsOutsideCorridors(
-      rawUrbanBuildings,
+      rawUrbanBuildings.filter((b) => b.maxCornerY - b.minCornerY <= 0.58),
       roadCorridors,
       buildingReservedObstacles,
-      0.04,
+      0.06,
+      isRiverOrBankCell,
     );
 
     const filteredBuildingOBBs: SolidObstacle2D[] = buildingMeta.map((b, i) =>
@@ -954,8 +1060,7 @@ export function TerrainViewport3D({
       mesh.receiveShadow = !isSoftwareGl;
       for (let i = 0; i < list.length; i++) {
         const b = list[i];
-        const baseGroundY = b.y - 0.05;
-        _dummy.position.set(b.x, baseGroundY + b.wallH * 0.5, b.z);
+        _dummy.position.set(b.x, b.wallBaseY + b.wallH * 0.5, b.z);
         _dummy.rotation.set(0, b.yawRad, 0);
         _dummy.scale.set(b.widthScale, b.wallH, b.depthScale);
         _dummy.updateMatrix();
@@ -974,40 +1079,135 @@ export function TerrainViewport3D({
     const wallsModMesh = populateWallInstanced(modernBuildings, wallModMat);
     scene.add(wallsCommMesh, wallsResMesh, wallsModMesh);
 
-    const roofGeo = new THREE.BoxGeometry(1.08, 0.075, 1.08);
-    const roofMat = new THREE.MeshStandardMaterial({
+    // Concrete retaining foundations underneath every urban house so hillside corners never float or collapse
+    const foundationGeo = new THREE.BoxGeometry(1.01, 1, 1.01);
+    const foundationMat = new THREE.MeshStandardMaterial({
+      color: 0x767f8a,
+      map: textures.concreteWeathered,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    const foundationsMesh = new THREE.InstancedMesh(
+      foundationGeo,
+      foundationMat,
+      Math.max(1, buildingMeta.length),
+    );
+    foundationsMesh.receiveShadow = !isSoftwareGl;
+    for (let i = 0; i < buildingMeta.length; i++) {
+      const b = buildingMeta[i];
+      const botY = b.minCornerY - 0.18;
+      const topY = b.wallBaseY + 0.04;
+      const fH = Math.max(0.18, topY - botY);
+      _dummy.position.set(b.x, botY + fH * 0.5, b.z);
+      _dummy.rotation.set(0, b.yawRad, 0);
+      _dummy.scale.set(b.widthScale, fH, b.depthScale);
+      _dummy.updateMatrix();
+      foundationsMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    foundationsMesh.instanceMatrix.needsUpdate = true;
+    foundationsMesh.computeBoundingSphere();
+    scene.add(foundationsMesh);
+
+    // Real 3D Pitched Gabled Roofs (teja / duratecho zinc) + Concrete Terrace Slabs + Blue Rooftop Water Tanks
+    const gabledHouses = buildingMeta.filter((b) => b.roofStyle === 'gabled');
+    const terraceHouses = buildingMeta.filter((b) => b.roofStyle === 'terrace');
+    const waterTankHouses = buildingMeta.filter((b) => b.hasWaterTank);
+
+    const gabledRoofGeo = createGabledRoofGeometry();
+    const gabledRoofMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.roofZinc,
       bumpMap: textures.roofBump,
-      bumpScale: 0.015,
-      roughness: 0.54,
+      bumpScale: 0.018,
+      roughness: 0.56,
       metalness: 0.14,
     });
-    const roofsMesh = new THREE.InstancedMesh(roofGeo, roofMat, buildingMeta.length);
-    roofsMesh.castShadow = !isSoftwareGl;
+    const gabledRoofsMesh = new THREE.InstancedMesh(
+      gabledRoofGeo,
+      gabledRoofMat,
+      Math.max(1, gabledHouses.length),
+    );
+    gabledRoofsMesh.castShadow = !isSoftwareGl;
+    for (let i = 0; i < gabledHouses.length; i++) {
+      const b = gabledHouses[i];
+      _dummy.position.set(b.x, b.wallBaseY + b.wallH - 0.005, b.z);
+      _dummy.rotation.set(0, b.yawRad, 0);
+      _dummy.scale.set(b.widthScale, 0.72 + (b.floors === 1 ? 0.18 : 0.08), b.depthScale);
+      _dummy.updateMatrix();
+      gabledRoofsMesh.setMatrixAt(i, _dummy.matrix);
+      _color.setHex(b.roofHex);
+      gabledRoofsMesh.setColorAt(i, _color);
+    }
+    gabledRoofsMesh.instanceMatrix.needsUpdate = true;
+    if (gabledRoofsMesh.instanceColor) gabledRoofsMesh.instanceColor.needsUpdate = true;
+    gabledRoofsMesh.computeBoundingSphere();
 
-    for (let i = 0; i < buildingMeta.length; i++) {
-      const b = buildingMeta[i];
-      const baseGroundY = b.y - 0.05;
-      _dummy.position.set(b.x, baseGroundY + b.wallH + 0.036, b.z);
+    const terraceRoofGeo = new THREE.BoxGeometry(1.06, 0.068, 1.06);
+    const terraceRoofMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.concreteWeathered,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const terraceRoofsMesh = new THREE.InstancedMesh(
+      terraceRoofGeo,
+      terraceRoofMat,
+      Math.max(1, terraceHouses.length),
+    );
+    terraceRoofsMesh.castShadow = !isSoftwareGl;
+    for (let i = 0; i < terraceHouses.length; i++) {
+      const b = terraceHouses[i];
+      _dummy.position.set(b.x, b.wallBaseY + b.wallH + 0.032, b.z);
       _dummy.rotation.set(0, b.yawRad, 0);
       _dummy.scale.set(b.widthScale, 1, b.depthScale);
       _dummy.updateMatrix();
-      roofsMesh.setMatrixAt(i, _dummy.matrix);
+      terraceRoofsMesh.setMatrixAt(i, _dummy.matrix);
       _color.setHex(b.roofHex);
-      roofsMesh.setColorAt(i, _color);
+      terraceRoofsMesh.setColorAt(i, _color);
     }
-    roofsMesh.instanceMatrix.needsUpdate = true;
-    if (roofsMesh.instanceColor) roofsMesh.instanceColor.needsUpdate = true;
-    roofsMesh.computeBoundingSphere();
-    scene.add(roofsMesh);
+    terraceRoofsMesh.instanceMatrix.needsUpdate = true;
+    if (terraceRoofsMesh.instanceColor) terraceRoofsMesh.instanceColor.needsUpdate = true;
+    terraceRoofsMesh.computeBoundingSphere();
 
-    // 4. Multi-Crown Deep-Tropical Riparian & Neighborhood Trees (excluding handcrafted Parque Zaracay & Edificio Municipal)
+    // Iconic Ecuadorian blue rooftop Rotoplas water tanks atop flat concrete terraces
+    const waterTankGeo = new THREE.CylinderGeometry(0.048, 0.052, 0.082, 8);
+    const waterTankMat = new THREE.MeshStandardMaterial({
+      color: 0x1d4ed8,
+      roughness: 0.44,
+      metalness: 0.12,
+    });
+    const waterTanksMesh = new THREE.InstancedMesh(
+      waterTankGeo,
+      waterTankMat,
+      Math.max(1, waterTankHouses.length),
+    );
+    for (let i = 0; i < waterTankHouses.length; i++) {
+      const b = waterTankHouses[i];
+      const cosY = Math.cos(b.yawRad);
+      const sinY = Math.sin(b.yawRad);
+      const ox = b.widthScale * 0.22;
+      const oz = -b.depthScale * 0.18;
+      _dummy.position.set(
+        b.x + ox * cosY + oz * sinY,
+        b.wallBaseY + b.wallH + 0.105,
+        b.z - ox * sinY + oz * cosY,
+      );
+      _dummy.rotation.set(0, b.yawRad, 0);
+      _dummy.scale.setScalar(1);
+      _dummy.updateMatrix();
+      waterTanksMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    waterTanksMesh.instanceMatrix.needsUpdate = true;
+    waterTanksMesh.computeBoundingSphere();
+
+    scene.add(gabledRoofsMesh, terraceRoofsMesh, waterTanksMesh);
+
+    // 4. GTA V-Quality Chocó-Andino Tropical Forest (fissured bark trunks + alpha-cutout leafy branch card canopies)
     const filteredTrees = REAL_TREES.filter(
       ([lat, lon]) =>
         !(lat > -0.25515 && lat < -0.25385 && lon > -79.16995 && lon < -79.16745),
     );
-    const treeMeta = filteredTrees.map(([lat, lon, scale], idx) => {
+    const baseTreeMeta = filteredTrees.map(([lat, lon, scale], idx) => {
       const base = sampleTerrainAt(lat, lon);
       const jx = (((idx * 73) % 100) / 100 - 0.5) * 0.34;
       const jz = (((idx * 41) % 100) / 100 - 0.5) * 0.34;
@@ -1019,18 +1219,50 @@ export function TerrainViewport3D({
       };
     });
 
-    const trunkGeo = new THREE.CylinderGeometry(0.028, 0.048, 0.25, 6);
+    // Dense Chocó-Andino rainforest understory infill around green hillsides & Río Pove corridor
+    const treeMeta = [...baseTreeMeta];
+    for (let i = 0; i < 240; i++) {
+      const baseTree = baseTreeMeta[i % baseTreeMeta.length];
+      const ang = hashSeed(i * 19.3 + 4.1) * Math.PI * 2;
+      const dist = 0.55 + hashSeed(i * 31.7 + 8.3) * 1.45;
+      const nx = Math.max(-WORLD_WIDTH * 0.48, Math.min(WORLD_WIDTH * 0.48, baseTree.x + Math.cos(ang) * dist));
+      const nz = Math.max(-WORLD_DEPTH * 0.48, Math.min(WORLD_DEPTH * 0.48, baseTree.z + Math.sin(ang) * dist));
+      // Keep Parque Zaracay plaza & immediate municipal block clear
+      if (nx < -8.2 && nz > -3.2 && nz < 2.4) continue;
+      // Avoid river center channel and dense road spines
+      const col = Math.round(((nx + WORLD_WIDTH / 2) / WORLD_WIDTH) * (terrain.cols - 1));
+      const row = Math.round(((nz + WORLD_DEPTH / 2) / WORLD_DEPTH) * (terrain.rows - 1));
+      const idxCell = Math.max(0, Math.min(terrain.rows - 1, row)) * terrain.cols + Math.max(0, Math.min(terrain.cols - 1, col));
+      if ((terrain.riverMask[idxCell] ?? 0) > 0.25) continue;
+      const ny = sampleGroundYAtWorld(nx, nz);
+      treeMeta.push({
+        x: nx,
+        y: ny,
+        z: nz,
+        row,
+        col,
+        scale: baseTree.scale * (0.85 + hashSeed(i * 11.9) * 0.48),
+      });
+    }
+
+    const trunkGeo = new THREE.CylinderGeometry(0.024, 0.056, 0.36, 7);
     const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0x4e3629,
+      color: 0xffffff,
+      map: textures.treeBark,
+      bumpMap: textures.treeBarkBump,
+      bumpScale: 0.026,
       roughness: 0.92,
       metalness: 0.02,
     });
     const trunksMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, treeMeta.length);
 
-    const crownGeo = new THREE.IcosahedronGeometry(0.21, 1);
+    const crownGeo = createLeafyFoliageClusterGeometry();
     const crownMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.86,
+      map: textures.foliageCanopyAlpha,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      roughness: 0.8,
       metalness: 0.02,
     });
     const crownsMainMesh = new THREE.InstancedMesh(crownGeo, crownMat, treeMeta.length);
@@ -1040,33 +1272,53 @@ export function TerrainViewport3D({
     for (let i = 0; i < treeMeta.length; i++) {
       const t = treeMeta[i];
       const vFrac = hashSeed(i * 91.7 + 17.3);
-      const s = t.scale * (0.48 + vFrac * 0.36);
-      const ang = (i * 1.1) % (Math.PI * 2);
+      const vFrac2 = hashSeed(i * 43.1 + 9.2);
+      const s = t.scale * (0.64 + vFrac * 0.46);
+      const ang = (i * 1.37) % (Math.PI * 2);
 
-      _dummy.position.set(t.x, t.y + 0.1 * s, t.z);
-      _dummy.rotation.set(0, ang, 0);
-      _dummy.scale.setScalar(s);
+      // Slight organic trunk lean like real tropical rainforest trees
+      _dummy.position.set(t.x, t.y + 0.15 * s, t.z);
+      _dummy.rotation.set((vFrac2 - 0.5) * 0.14, ang, (vFrac - 0.5) * 0.14);
+      _dummy.scale.set(s * 0.96, s * 1.08, s * 0.96);
       _dummy.updateMatrix();
       trunksMesh.setMatrixAt(i, _dummy.matrix);
 
-      _dummy.position.set(t.x, t.y + 0.27 * s, t.z);
-      _dummy.rotation.set(0, ang * 0.7, 0);
-      _dummy.scale.set(s * 1.18, s * 0.78, s * 1.1);
+      // Broad mid-canopy leafy boughs
+      _dummy.position.set(t.x, t.y + 0.36 * s, t.z);
+      _dummy.rotation.set((vFrac - 0.5) * 0.18, ang * 0.85, (vFrac2 - 0.5) * 0.18);
+      _dummy.scale.set(s * 1.56, s * 1.18, s * 1.48);
       _dummy.updateMatrix();
       crownsMainMesh.setMatrixAt(i, _dummy.matrix);
 
-      // Offset upper tropical canopy cluster for organic volumetric silhouette
-      _dummy.position.set(t.x + Math.cos(ang) * 0.08 * s, t.y + 0.38 * s, t.z + Math.sin(ang) * 0.08 * s);
-      _dummy.rotation.set(0, ang * 1.3, 0);
-      _dummy.scale.set(s * 0.85, s * 0.68, s * 0.82);
+      // Offset sunlit upper crown tier for authentic multi-layered Chocó-Andino canopy depth
+      _dummy.position.set(
+        t.x + Math.cos(ang) * 0.09 * s,
+        t.y + 0.47 * s,
+        t.z + Math.sin(ang) * 0.09 * s,
+      );
+      _dummy.rotation.set((vFrac2 - 0.5) * 0.2, ang * 1.65 + 1.1, (vFrac - 0.5) * 0.2);
+      _dummy.scale.set(s * 1.04, s * 0.86, s * 1.0);
       _dummy.updateMatrix();
       crownsTopMesh.setMatrixAt(i, _dummy.matrix);
 
-      const shade = vFrac * 0.048;
-      _color.setRGB(0.018 + shade * 0.38, 0.085 + shade * 0.78, 0.022 + shade * 0.32);
-      crownsMainMesh.setColorAt(i, _color);
-      _color.setRGB(0.024 + shade * 0.42, 0.105 + shade * 0.84, 0.026 + shade * 0.35);
-      crownsTopMesh.setColorAt(i, _color);
+      // Natural Chocó-Andino tropical foliage tint diversity (deep emerald, olive-moss, warm sunlit canopy)
+      const isFloweringAccent = vFrac2 > 0.94;
+      if (isFloweringAccent) {
+        _color.setRGB(0.68, 0.78, 0.34);
+        crownsMainMesh.setColorAt(i, _color);
+        _color.setRGB(0.92, 0.84, 0.32); // Subtle native Guayacán sunlit bloom crown
+        crownsTopMesh.setColorAt(i, _color);
+      } else {
+        const luma = 0.62 + vFrac * 0.36;
+        _color.setRGB(luma * (0.76 + vFrac2 * 0.18), luma * (0.94 + vFrac * 0.12), luma * 0.72);
+        crownsMainMesh.setColorAt(i, _color);
+        _color.setRGB(
+          Math.min(1.1, luma * (0.88 + vFrac2 * 0.2)),
+          Math.min(1.15, luma * (1.06 + vFrac * 0.12)),
+          luma * 0.76,
+        );
+        crownsTopMesh.setColorAt(i, _color);
+      }
     }
     trunksMesh.instanceMatrix.needsUpdate = true;
     trunksMesh.computeBoundingSphere();
@@ -1078,7 +1330,59 @@ export function TerrainViewport3D({
     crownsTopMesh.computeBoundingSphere();
     scene.add(trunksMesh, crownsMainMesh, crownsTopMesh);
 
-    // 5. Realistic Río Pove Water Surface
+    // Precompute Río Pove world centerline & riverbank trees eligible for hydrodynamic flood drag/uprooting
+    const riverWorldPts = RIO_POVE_WAYPOINTS.map(([lat, lon]) => {
+      const p = sampleTerrainAt(lat, lon);
+      return { x: p.x, z: p.z };
+    });
+
+    interface DynamicTreeFloodState {
+      idx: number;
+      baseX: number;
+      baseY: number;
+      baseZ: number;
+      s: number;
+      ang: number;
+      vFrac: number;
+      vFrac2: number;
+      rootResistance: number;
+      leanRad: number;
+      uprooted: boolean;
+      x: number;
+      z: number;
+      spinYaw: number;
+    }
+
+    const dynamicRiparianTrees: DynamicTreeFloodState[] = [];
+    for (let i = 0; i < treeMeta.length; i++) {
+      const t = treeMeta[i];
+      const flowInfo = computeRiverFlowVectorXZ(t.x, t.z, riverWorldPts);
+      if (flowInfo.distToChannel <= 4.4) {
+        const vFrac = hashSeed(i * 91.7 + 17.3);
+        const vFrac2 = hashSeed(i * 43.1 + 9.2);
+        const s = t.scale * (0.64 + vFrac * 0.46);
+        const ang = (i * 1.37) % (Math.PI * 2);
+        dynamicRiparianTrees.push({
+          idx: i,
+          baseX: t.x,
+          baseY: t.y,
+          baseZ: t.z,
+          s,
+          ang,
+          vFrac,
+          vFrac2,
+          rootResistance: 0.72 + vFrac2 * 0.56,
+          leanRad: 0,
+          uprooted: false,
+          x: t.x,
+          z: t.z,
+          spinYaw: ang,
+        });
+      }
+    }
+    let anyTreesDisplaced = false;
+
+    // 5. GTA V-Quality Río Pove Water Surface (Physical Fresnel, FBM ripples, Beer-Lambert depth & sun glints)
     const waterDepthBytes = new Uint8Array(rows * cols * 4);
     const waterDepthTex = new THREE.DataTexture(waterDepthBytes, cols, rows, THREE.RGBAFormat);
     waterDepthTex.minFilter = THREE.LinearFilter;
@@ -1090,10 +1394,13 @@ export function TerrainViewport3D({
     const waterUniforms = {
       uTime: { value: 0 },
       uFlowSpeed: { value: 1.2 },
-      uWaveAmp: { value: 0.9 },
-      uFoamIntensity: { value: 0.6 },
-      uSedimentMix: { value: 0.35 },
-      uSunVis: { value: 0.65 },
+      uWaveAmp: { value: 0.85 },
+      uFoamIntensity: { value: 0.45 },
+      uSedimentMix: { value: 0.22 },
+      uSunVis: { value: 0.85 },
+      uFloodStage: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.2, 0.35, -0.9).normalize() },
+      uSkyReflectColor: { value: new THREE.Color(0x6db3eb) },
       uDepthTex: { value: waterDepthTex },
     };
 
@@ -1108,10 +1415,10 @@ export function TerrainViewport3D({
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.9,
-      roughness: 0.22,
-      metalness: 0.1,
-      envMapIntensity: 0.42,
+      opacity: 0.94,
+      roughness: 0.12,
+      metalness: 0.08,
+      envMapIntensity: 0.75,
       depthWrite: false,
     });
 
@@ -1122,6 +1429,9 @@ export function TerrainViewport3D({
       shader.uniforms.uFoamIntensity = waterUniforms.uFoamIntensity;
       shader.uniforms.uSedimentMix = waterUniforms.uSedimentMix;
       shader.uniforms.uSunVis = waterUniforms.uSunVis;
+      shader.uniforms.uFloodStage = waterUniforms.uFloodStage;
+      shader.uniforms.uSunDir = waterUniforms.uSunDir;
+      shader.uniforms.uSkyReflectColor = waterUniforms.uSkyReflectColor;
       shader.uniforms.uDepthTex = waterUniforms.uDepthTex;
 
       shader.vertexShader =
@@ -1129,26 +1439,11 @@ export function TerrainViewport3D({
         uniform float uTime;
         uniform float uFlowSpeed;
         uniform float uWaveAmp;
+        uniform float uFloodStage;
         uniform sampler2D uDepthTex;
         varying vec2 vWaterUv;
         varying vec3 vWaterWorldPos;
         ` + shader.vertexShader;
-
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <beginnormal_vertex>',
-        `
-        #include <beginnormal_vertex>
-        vec4 wdNorm = texture2D(uDepthTex, uv);
-        float wetNorm = smoothstep(0.015, 0.16, max(wdNorm.r * 6.0, wdNorm.g * 0.45));
-        vec2 flowDirN = normalize(vec2(-0.92, 0.39));
-        float alongN = dot(position.xz, flowDirN);
-        float crossN = dot(position.xz, vec2(-flowDirN.y, flowDirN.x));
-        float phase1N = alongN * 2.8 - uTime * (2.9 * uFlowSpeed) + crossN * 1.1;
-        float phase2N = alongN * 5.2 - uTime * (4.1 * uFlowSpeed) - crossN * 2.5;
-        float dSlope = (cos(phase1N) * 0.15 + sin(phase2N) * 0.11) * uWaveAmp * wetNorm;
-        objectNormal = normalize(objectNormal + vec3(-flowDirN.x * dSlope, 0.0, -flowDirN.y * dSlope));
-        `,
-      );
 
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
@@ -1156,16 +1451,21 @@ export function TerrainViewport3D({
         #include <begin_vertex>
         vWaterUv = uv;
         vec4 wdVert = texture2D(uDepthTex, uv);
-        float wetVert = smoothstep(0.015, 0.16, max(wdVert.r * 6.0, wdVert.g * 0.45));
+        float dVert = wdVert.r * 6.0;
+        float chVert = wdVert.g;
+        float wetVert = mix(
+          smoothstep(0.42, 0.85, chVert),
+          smoothstep(0.04, 0.22, max(dVert, chVert * 0.4)),
+          uFloodStage
+        );
         vec2 flowDirV = normalize(vec2(-0.92, 0.39));
         float alongV = dot(position.xz, flowDirV);
         float crossV = dot(position.xz, vec2(-flowDirV.y, flowDirV.x));
-        float w1 = sin(alongV * 2.8 - uTime * (2.9 * uFlowSpeed) + crossV * 1.1);
-        float w2 = cos(alongV * 5.2 - uTime * (4.1 * uFlowSpeed) - crossV * 2.5);
-        float w3 = sin(position.x * 7.2 + position.z * 5.8 - uTime * (2.6 * uFlowSpeed));
-        float waveH = (w1 * 0.044 + w2 * 0.026 + w3 * 0.018) * uWaveAmp * wetVert;
+        float w1 = sin(alongV * 3.4 - uTime * (2.6 * uFlowSpeed) + crossV * 1.3);
+        float w2 = cos(alongV * 6.5 - uTime * (3.8 * uFlowSpeed) - crossV * 2.8);
+        float waveH = (w1 * 0.014 + w2 * 0.008) * uWaveAmp * wetVert;
         transformed.y += waveH;
-        vWaterWorldPos = transformed;
+        vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         `,
       );
 
@@ -1176,9 +1476,36 @@ export function TerrainViewport3D({
         uniform float uFoamIntensity;
         uniform float uSedimentMix;
         uniform float uSunVis;
+        uniform float uFloodStage;
+        uniform vec3 uSunDir;
+        uniform vec3 uSkyReflectColor;
         uniform sampler2D uDepthTex;
         varying vec2 vWaterUv;
         varying vec3 vWaterWorldPos;
+
+        float wHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float wNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(wHash(i), wHash(i + vec2(1.0, 0.0)), u.x),
+            mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float wFbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 3; i++) {
+            v += a * wNoise(p);
+            p = p * 2.04 + vec2(1.7, 9.2);
+            a *= 0.5;
+          }
+          return v;
+        }
         ` + shader.fragmentShader;
 
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -1188,35 +1515,75 @@ export function TerrainViewport3D({
         vec4 wdFrag = texture2D(uDepthTex, vWaterUv);
         float dMeters = wdFrag.r * 6.0;
         float isChannel = wdFrag.g;
-        float wetAlpha = smoothstep(0.018, 0.18, max(dMeters, isChannel * 0.44));
-        if (wetAlpha < 0.015) discard;
-        float depthNorm = clamp(dMeters / 3.0, 0.0, 1.0);
+
+        // Strictly confine Normal flow inside the carved Río Pove channel so zero water spills or clips banks!
+        float normalMask = smoothstep(0.46, 0.88, isChannel);
+        float floodMask = smoothstep(0.04, 0.24, max(dMeters, isChannel * 0.55));
+        float wetAlpha = mix(normalMask, floodMask, uFloodStage);
+        if (wetAlpha < 0.02) discard;
+
         vec2 flowDirF = normalize(vec2(-0.92, 0.39));
-        float alongF = dot(vWaterWorldPos.xz, flowDirF);
-        float crossF = dot(vWaterWorldPos.xz, vec2(-flowDirF.y, flowDirF.x));
-        float streakA = sin(alongF * 5.6 - uTime * (4.0 * uFlowSpeed) + sin(crossF * 4.2) * 1.5);
-        float streakB = cos(alongF * 9.8 - uTime * (5.6 * uFlowSpeed) - crossF * 4.9);
-        float swirl = sin(vWaterWorldPos.x * 2.4 + vWaterWorldPos.z * 2.1 - uTime * 1.6);
-        float waveCrest = smoothstep(0.35, 0.92, 0.5 + 0.34 * streakA + 0.24 * streakB);
-        float shoreEdge = smoothstep(0.02, 0.18, wetAlpha) * (1.0 - smoothstep(0.22, 0.58, wetAlpha));
+        vec2 crossDirF = vec2(-flowDirF.y, flowDirF.x);
+        vec2 uvFlow1 = vec2(dot(vWaterWorldPos.xz, flowDirF), dot(vWaterWorldPos.xz, crossDirF));
 
-        vec3 clearShallow = vec3(0.08, 0.32, 0.33);
-        vec3 clearDeep = vec3(0.035, 0.16, 0.21);
-        vec3 muddyShallow = vec3(0.27, 0.21, 0.13);
-        vec3 muddyDeep = vec3(0.15, 0.11, 0.07);
+        // Multi-scale animated GTA V-style capillary ripples & river current normals
+        float tFlow = uTime * (0.95 * uFlowSpeed);
+        float n1 = wFbm(uvFlow1 * vec2(1.9, 3.2) - vec2(tFlow * 1.45, 0.0));
+        float n2 = wFbm(uvFlow1 * vec2(4.4, 6.2) - vec2(tFlow * 2.2, tFlow * 0.35));
+        float n3 = wNoise(uvFlow1 * vec2(11.0, 12.5) - vec2(tFlow * 3.1, -tFlow * 0.4));
 
-        vec3 shallowCol = mix(clearShallow, muddyShallow, uSedimentMix);
-        vec3 deepCol = mix(clearDeep, muddyDeep, uSedimentMix);
-        vec3 col = mix(shallowCol, deepCol, depthNorm);
-        col += vec3(0.03, 0.022, 0.012) * swirl * uSedimentMix;
+        // Perturbed physical water normal for crisp GTA V Fresnel reflections & shimmering river current
+        vec3 waterN = normalize(vec3(
+          (n1 - 0.5) * 0.38 + (n2 - 0.5) * 0.28 + (n3 - 0.5) * 0.16,
+          1.0,
+          (n2 - 0.5) * 0.36 - (n1 - 0.5) * 0.20
+        ));
+        vec3 viewDir = normalize(cameraPosition - vWaterWorldPos);
+        float ndotv = clamp(dot(viewDir, waterN), 0.0, 1.0);
+        float fresnel = clamp(0.05 + 0.95 * pow(1.0 - ndotv, 3.6), 0.0, 0.86);
 
-        vec3 foamCol = mix(vec3(0.84, 0.91, 0.92), vec3(0.72, 0.67, 0.58), uSedimentMix * 0.72);
-        float sunGlint = smoothstep(0.68, 0.98, streakA * streakB) * 0.25 * uSunVis;
-        col = mix(col, foamCol, clamp(waveCrest * 0.34 * uFoamIntensity + shoreEdge * 0.42 * uFoamIntensity, 0.0, 0.76));
-        col += vec3(0.95, 0.93, 0.82) * sunGlint;
+        // Beer-Lambert depth absorption: vibrant tropical emerald-turquoise shallows -> deep slate-teal / flood silt
+        float depthNorm = clamp(dMeters / 2.2, 0.0, 1.0);
+        vec3 clearShallow = vec3(0.07, 0.32, 0.29);
+        vec3 clearDeep = vec3(0.015, 0.12, 0.17);
+        vec3 muddyShallow = vec3(0.28, 0.22, 0.14);
+        vec3 muddyDeep = vec3(0.13, 0.095, 0.06);
+        vec3 baseWater = mix(
+          mix(clearShallow, muddyShallow, uSedimentMix),
+          mix(clearDeep, muddyDeep, uSedimentMix),
+          smoothstep(0.04, 0.82, depthNorm)
+        );
+
+        // Crisp moving ripple shading & underwater sunlit caustics
+        float rippleShade = (n2 - 0.48) * 0.16 + (n3 - 0.5) * 0.11;
+        baseWater += vec3(0.05, 0.14, 0.15) * rippleShade * (1.0 - uSedimentMix * 0.65);
+        float caustic = smoothstep(0.55, 0.80, n2 * 0.65 + n3 * 0.35) * (1.0 - uSedimentMix * 0.82) * (1.0 - depthNorm * 0.55) * uSunVis;
+        baseWater += vec3(0.11, 0.22, 0.19) * caustic;
+
+        // Crisp sky reflection via physical Fresnel without milky grey fog washout
+        vec3 skyTint = mix(uSkyReflectColor * vec3(0.76, 0.91, 1.04), uSkyReflectColor * 0.82, uSedimentMix);
+        vec3 col = mix(baseWater, skyTint, fresnel * (0.58 - uSedimentMix * 0.24));
+
+        // Sharp GTA V sun specular sparkles across moving micro-ripples
+        vec3 reflDir = reflect(-normalize(uSunDir), waterN);
+        float specTight = pow(max(dot(viewDir, reflDir), 0.0), 84.0) * 1.85 * uSunVis;
+        float specBroad = pow(max(dot(viewDir, reflDir), 0.0), 18.0) * 0.28 * uSunVis;
+        col += vec3(1.0, 0.97, 0.88) * (specTight + specBroad);
+
+        // Delicate lacy shoreline & rapid foam (zero fake floating capsules)
+        float shoreBand = smoothstep(0.04, 0.20, wetAlpha) * (1.0 - smoothstep(0.22, 0.50, wetAlpha));
+        float rapidNoise = smoothstep(0.64, 0.86, n1 * 0.5 + n2 * 0.5);
+        float foamMask = clamp(
+          shoreBand * smoothstep(0.38, 0.72, n2) * (0.42 + uFoamIntensity * 0.32) +
+          rapidNoise * isChannel * uFoamIntensity * 0.26,
+          0.0,
+          0.55
+        );
+        vec3 foamCol = mix(vec3(0.90, 0.96, 0.98), vec3(0.74, 0.69, 0.60), uSedimentMix * 0.78);
+        col = mix(col, foamCol, foamMask);
 
         diffuseColor.rgb = col;
-        diffuseColor.a = mix(0.68, 0.92, max(depthNorm, uSedimentMix * 0.45)) * wetAlpha;
+        diffuseColor.a = clamp(mix(0.72, 0.95, max(depthNorm, fresnel * 0.6 + uSedimentMix * 0.35)) * wetAlpha, 0.0, 0.96);
         `,
       );
     };
@@ -1225,40 +1592,40 @@ export function TerrainViewport3D({
     waterMesh.renderOrder = 2;
     scene.add(waterMesh);
 
-    // 5b. Riverbank Boulders & Riprap
+    // 5b. Wet Volcanic Basalt Riverbank Boulders & Lush Tropical Riparian Ferns/Understory
     const riverPoints = RIO_POVE_WAYPOINTS.map(([lat, lon]) => {
       const p = sampleTerrainAt(lat, lon);
       return new THREE.Vector3(p.x, p.y, p.z);
     });
     const riverCurve = new THREE.CatmullRomCurve3(riverPoints);
 
-    const boulderGeo = new THREE.DodecahedronGeometry(0.085, 0);
+    const boulderGeo = new THREE.DodecahedronGeometry(0.088, 1);
     const boulderMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.9,
-      metalness: 0.05,
+      map: textures.riverbedStone,
+      roughness: 0.78,
+      metalness: 0.06,
     });
     const bouldersMesh = new THREE.InstancedMesh(boulderGeo, boulderMat, BOULDER_COUNT);
     for (let i = 0; i < BOULDER_COUNT; i++) {
       const t = hashSeed(i * 5.7 + 0.3);
       const side = i % 2 === 0 ? 1 : -1;
-      const bankOffset = side * (0.36 + hashSeed(i * 8.9 + 1.1) * 0.32);
+      const bankOffset = side * (0.38 + hashSeed(i * 8.9 + 1.1) * 0.32);
       riverCurve.getPointAt(t, _curvePt);
       riverCurve.getTangentAt(t, _curveTan);
       _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
       const bx = _curvePt.x + _lateralDir.x * bankOffset;
       const bz = _curvePt.z + _lateralDir.z * bankOffset;
       const by = sampleGroundYAtWorld(bx, bz);
-      const s = 0.55 + hashSeed(i * 13.1 + 2.2) * 0.72;
-      _dummy.position.set(bx, by - 0.015, bz);
+      const s = 0.55 + hashSeed(i * 13.1 + 2.2) * 0.78;
+      _dummy.position.set(bx, by - 0.018, bz);
       _dummy.rotation.set(hashSeed(i * 2.3) * 3, hashSeed(i * 4.1) * 3, 0);
-      _dummy.scale.set(s * 1.25, s * 0.56, s * 1.05);
+      _dummy.scale.set(s * 1.28, s * 0.54, s * 1.08);
       _dummy.updateMatrix();
       bouldersMesh.setMatrixAt(i, _dummy.matrix);
 
-      // Realistic wet Andean basalt/river-stone tones in linear space
-      const tone = 0.055 + hashSeed(i * 19.3) * 0.065;
-      _color.setRGB(tone * 1.06, tone * 0.98, tone * 0.88);
+      const tone = 0.65 + hashSeed(i * 19.3) * 0.35;
+      _color.setRGB(tone, tone * 0.98, tone * 0.94);
       bouldersMesh.setColorAt(i, _color);
     }
     bouldersMesh.instanceMatrix.needsUpdate = true;
@@ -1266,32 +1633,54 @@ export function TerrainViewport3D({
     bouldersMesh.computeBoundingSphere();
     scene.add(bouldersMesh);
 
-    // 6. Real-Time Flowing River Foam & Turbulence Streaks
-    const particleGeo = new THREE.CapsuleGeometry(0.022, 0.15, 4, 6);
-    particleGeo.rotateX(Math.PI / 2);
-    const particleMat = new THREE.MeshStandardMaterial({
+    // 5c. Riparian Tropical Shrubs, Ferns & Understory along Río Pove Banks & Forest Floor
+    const bushGeo = createTropicalBushClusterGeometry();
+    const bushMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.45,
-      metalness: 0.04,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
+      map: textures.foliageCanopyAlpha,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
+      metalness: 0.02,
     });
-    const flowParticlesMesh = new THREE.InstancedMesh(particleGeo, particleMat, FLOW_PARTICLE_COUNT);
-    flowParticlesMesh.frustumCulled = false;
-    flowParticlesMesh.renderOrder = 3;
+    const bushMesh = new THREE.InstancedMesh(bushGeo, bushMat, RIPARIAN_BUSH_COUNT);
+    for (let i = 0; i < RIPARIAN_BUSH_COUNT; i++) {
+      let bx: number;
+      let bz: number;
+      if (i < 170) {
+        // Dense lush riverbank shrubs lining both sides of Río Pove
+        const t = hashSeed(i * 7.1 + 0.13);
+        const side = i % 2 === 0 ? 1 : -1;
+        const offset = side * (0.58 + hashSeed(i * 11.3 + 2.1) * 0.95);
+        riverCurve.getPointAt(t, _curvePt);
+        riverCurve.getTangentAt(t, _curveTan);
+        _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
+        bx = _curvePt.x + _lateralDir.x * offset;
+        bz = _curvePt.z + _lateralDir.z * offset;
+      } else {
+        // Forest floor understory shrubs clustered around real tree trunks
+        const tm = treeMeta[(i * 7) % treeMeta.length];
+        const ang = hashSeed(i * 13.7) * Math.PI * 2;
+        const rad = 0.14 + hashSeed(i * 5.3) * 0.28;
+        bx = tm.x + Math.cos(ang) * rad;
+        bz = tm.z + Math.sin(ang) * rad;
+      }
+      const by = sampleGroundYAtWorld(bx, bz);
+      const s = 0.65 + hashSeed(i * 17.9 + 1.4) * 0.85;
+      _dummy.position.set(bx, by - 0.01, bz);
+      _dummy.rotation.set(0, hashSeed(i * 9.7) * Math.PI * 2, 0);
+      _dummy.scale.set(s * 1.15, s * 0.95, s * 1.15);
+      _dummy.updateMatrix();
+      bushMesh.setMatrixAt(i, _dummy.matrix);
 
-    const particleSeeds: FlowParticleSeed[] = [];
-    for (let i = 0; i < FLOW_PARTICLE_COUNT; i++) {
-      particleSeeds.push({
-        t: hashSeed(i * 3.1 + 1),
-        lateralNorm: (hashSeed(i * 7.3 + 2) - 0.5) * 2.0,
-        speedMul: 0.72 + hashSeed(i * 11.7 + 3) * 0.65,
-        lengthScale: 0.65 + hashSeed(i * 17.9 + 4) * 0.85,
-        phase: hashSeed(i * 23.1 + 5) * Math.PI * 2,
-      });
+      const shade = 0.58 + hashSeed(i * 23.1) * 0.42;
+      _color.setRGB(shade * 0.78, shade * 1.0, shade * 0.66);
+      bushMesh.setColorAt(i, _color);
     }
-    scene.add(flowParticlesMesh);
+    bushMesh.instanceMatrix.needsUpdate = true;
+    if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
+    bushMesh.computeBoundingSphere();
+    scene.add(bushMesh);
 
     // 7. Volumetric 360-Degree Cumulus Cloud Deck (soft billowing billboards visible across every horizon)
     const cloudsGroup = new THREE.Group();
@@ -1373,12 +1762,12 @@ export function TerrainViewport3D({
     }
     scene.add(rainMesh);
 
-    const splashGeo = new THREE.RingGeometry(0.04, 0.07, 14);
+    const splashGeo = new THREE.RingGeometry(0.016, 0.025, 12);
     splashGeo.rotateX(-Math.PI / 2);
     const splashMat = new THREE.MeshBasicMaterial({
       color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.22,
       depthWrite: false,
     });
     const splashMesh = new THREE.InstancedMesh(splashGeo, splashMat, SPLASH_COUNT);
@@ -1498,8 +1887,8 @@ export function TerrainViewport3D({
       const isPark = curveIdx < 3;
       const lateralOffset = isBridge
         ? i % 2 === 0
-          ? 0.55
-          : -0.55
+          ? 0.45
+          : -0.45
         : isPark
           ? ((i % 3) - 1) * 0.08
           : i % 2 === 0
@@ -1631,6 +2020,7 @@ export function TerrainViewport3D({
       charGrp.rotation.y = sc.yaw;
       streetCharactersGroup.add(charGrp);
     }
+
     scene.add(streetCharactersGroup);
 
     // 10. Collision-Free Realistic Multi-Part 3D Vehicles & Synchronized 3D Traffic Lights
@@ -1646,12 +2036,13 @@ export function TerrainViewport3D({
       },
     }));
 
-    // 4 real signalized Zaracay intersections with cantilever 3D traffic lights (EW & NS poles)
+    // 5 real signalized Santo Domingo intersections covering every bus & vehicle corridor (EW & NS poles)
     const signalDefs = [
       { id: 'sig_zaracay_se', lat: -0.25496, lon: -79.16832, phaseOffsetSec: 0.0 },
       { id: 'sig_zaracay_sw', lat: -0.25506, lon: -79.16926, phaseOffsetSec: 2.5 },
       { id: 'sig_quito_toachi', lat: -0.25358, lon: -79.16602, phaseOffsetSec: 5.0 },
       { id: 'sig_toachi_valencia', lat: -0.25638, lon: -79.16490, phaseOffsetSec: 9.0 },
+      { id: 'sig_calazacon_valencia', lat: -0.25620, lon: -79.16105, phaseOffsetSec: 6.5 },
     ];
     const trafficSignals: TrafficSignalIntersection[] = [];
     const trafficLightPoles: TrafficLightPoleNode[] = [];
@@ -1687,24 +2078,25 @@ export function TerrainViewport3D({
     scene.add(trafficLightsGroup);
 
     const initConfigs: TrafficInitConfig[] = [
-      // Av. Quito (road 0): 2 vehicles per lane (4 total)
-      { id: 0, roadIdx: 0, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
-      { id: 1, roadIdx: 0, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'bus', bodyHex: 0x0369a1, isBridge: false },
-      { id: 2, roadIdx: 0, dir: -1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
-      { id: 3, roadIdx: 0, dir: -1, slotIndexInLane: 1, totalInLane: 2, kind: 'suv', bodyHex: 0xf8fafc, isBridge: false },
-      // Av. Río Toachi & Puente Río Toachi (road 1): 2 vehicles per lane (4 total)
-      { id: 4, roadIdx: 1, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: true },
-      { id: 5, roadIdx: 1, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'suv', bodyHex: 0x94a3b8, isBridge: true },
-      { id: 6, roadIdx: 1, dir: -1, slotIndexInLane: 0, totalInLane: 2, kind: 'bus', bodyHex: 0x0369a1, isBridge: true },
-      { id: 7, roadIdx: 1, dir: -1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0x1d4ed8, isBridge: true },
-      // Av. Abraham Calazacón & Puente Calazacón (road 2): 1-2 per lane (3 total)
-      { id: 8, roadIdx: 2, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: true },
-      { id: 9, roadIdx: 2, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0xdc2626, isBridge: true },
-      { id: 10, roadIdx: 2, dir: -1, slotIndexInLane: 0, totalInLane: 1, kind: 'suv', bodyHex: 0x334155, isBridge: true },
-      // Av. de los Tsáchilas (road 3): 1 per lane + 1 taxi (3 total)
-      { id: 11, roadIdx: 3, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
-      { id: 12, roadIdx: 3, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0xf1f5f9, isBridge: false },
-      { id: 13, roadIdx: 3, dir: -1, slotIndexInLane: 0, totalInLane: 1, kind: 'bus', bodyHex: 0x0369a1, isBridge: false },
+      // Av. Quito (road 0): 2 CIA. EJECUTRANS urban buses + taxis & SUV
+      { id: 0, roadIdx: 0, dir: 1, slotIndexInLane: 0, totalInLane: 3, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: false },
+      { id: 1, roadIdx: 0, dir: 1, slotIndexInLane: 1, totalInLane: 3, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
+      { id: 2, roadIdx: 0, dir: 1, slotIndexInLane: 2, totalInLane: 3, kind: 'suv', bodyHex: 0xf8fafc, isBridge: false },
+      { id: 3, roadIdx: 0, dir: -1, slotIndexInLane: 0, totalInLane: 2, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: false },
+      { id: 4, roadIdx: 0, dir: -1, slotIndexInLane: 1, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
+      // Av. Río Toachi & Puente Río Toachi (road 1): Ejecutrans bus crossing bridge + taxis & cars
+      { id: 5, roadIdx: 1, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: true },
+      { id: 6, roadIdx: 1, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: true },
+      { id: 7, roadIdx: 1, dir: -1, slotIndexInLane: 0, totalInLane: 2, kind: 'suv', bodyHex: 0x94a3b8, isBridge: true },
+      { id: 8, roadIdx: 1, dir: -1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0x1d4ed8, isBridge: true },
+      // Av. Abraham Calazacón & Puente Calazacón (road 2): Ejecutrans bus + taxis & cars
+      { id: 9, roadIdx: 2, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: true },
+      { id: 10, roadIdx: 2, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0xdc2626, isBridge: true },
+      { id: 11, roadIdx: 2, dir: -1, slotIndexInLane: 0, totalInLane: 1, kind: 'taxi', bodyHex: 0xfacc15, isBridge: true },
+      // Av. de los Tsáchilas (road 3): Ejecutrans bus passing Parque Zaracay & Municipio + taxis
+      { id: 12, roadIdx: 3, dir: 1, slotIndexInLane: 0, totalInLane: 2, kind: 'taxi', bodyHex: 0xfacc15, isBridge: false },
+      { id: 13, roadIdx: 3, dir: 1, slotIndexInLane: 1, totalInLane: 2, kind: 'sedan', bodyHex: 0xf1f5f9, isBridge: false },
+      { id: 14, roadIdx: 3, dir: -1, slotIndexInLane: 0, totalInLane: 1, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: false },
     ];
 
     const vehicles = createTrafficVehicles(initConfigs, trafficRoads);
@@ -1717,6 +2109,19 @@ export function TerrainViewport3D({
     });
     scene.add(vehiclesGroup);
 
+    // Hydrodynamic sweep state for every vehicle & bus (active only when flood drag exceeds Cox/FEMA stability!)
+    const vehicleSweepStates = vehicles.map(() => ({
+      swept: false,
+      x: 0,
+      z: 0,
+      vx: 0,
+      vz: 0,
+      yaw: 0,
+      roll: 0,
+      pitch: 0,
+      spinRate: 0,
+    }));
+
     // 11. Dynamic Groups: Shelters, User Pin & Safe Evacuation Route
     const sheltersGroup = new THREE.Group();
     scene.add(sheltersGroup);
@@ -1725,10 +2130,29 @@ export function TerrainViewport3D({
     const routeGroup = new THREE.Group();
     scene.add(routeGroup);
 
-    // Camera transition state & timing state
+    // Jitter-free camera transition & Guided Auto-Tour state
     let camAnimActive = false;
-    const camGoalPos = new THREE.Vector3(...initialCam.pos);
-    const camGoalTarget = new THREE.Vector3(...initialCam.target);
+    let camAnimElapsedSec = 0;
+    const CAM_ANIM_DURATION_SEC = 1.15;
+    const camStartPos: Vec3Tuple = { x: initialCam.pos[0], y: initialCam.pos[1], z: initialCam.pos[2] };
+    const camStartTarget: Vec3Tuple = {
+      x: initialCam.target[0],
+      y: initialCam.target[1],
+      z: initialCam.target[2],
+    };
+    const camGoalPos: Vec3Tuple = { x: initialCam.pos[0], y: initialCam.pos[1], z: initialCam.pos[2] };
+    const camGoalTarget: Vec3Tuple = {
+      x: initialCam.target[0],
+      y: initialCam.target[1],
+      z: initialCam.target[2],
+    };
+
+    let tourRunning = Boolean(sceneStateRef.current.autoTourActive);
+    let tourIntroActive = false;
+    let tourIntroElapsedSec = 0;
+    let tourElapsedSec = 0;
+    let lastReportedTourStopId = '';
+
     const startTimeMs = performance.now();
     let lastTimeMs = startTimeMs;
     let lastLabelSyncMs = 0;
@@ -1806,46 +2230,6 @@ export function TerrainViewport3D({
       }
 
       setLabels(placed);
-    };
-
-    const updateFlowParticles = (elapsedSec: number, dtSec: number) => {
-      const { flood: curFlood, riverRiseM: curRise } = sceneStateRef.current;
-      const flowParams = computeWaterFlowParams(curRise);
-      const baseRate = 0.085 * flowParams.flowSpeed;
-      const channelHalfWidth = 0.48 + flowParams.floodNorm * 1.65;
-      const stretchZ = 0.85 + flowParams.floodNorm * 0.95;
-
-      for (let i = 0; i < FLOW_PARTICLE_COUNT; i++) {
-        const seed = particleSeeds[i];
-        seed.t = (seed.t + dtSec * baseRate * seed.speedMul) % 1;
-
-        riverCurve.getPointAt(seed.t, _curvePt);
-        riverCurve.getTangentAt(seed.t, _curveTan);
-        _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
-
-        const eddyOffset = Math.sin(elapsedSec * 2.1 + seed.phase) * 0.14;
-        const wx = _curvePt.x + _lateralDir.x * (seed.lateralNorm * channelHalfWidth + eddyOffset);
-        const wz = _curvePt.z + _lateralDir.z * (seed.lateralNorm * channelHalfWidth + eddyOffset);
-        const { groundY, depthM } = sampleHeightAtWorld(wx, wz, curFlood.depths);
-        const surfY =
-          groundY +
-          Math.max(0.14, depthM * ELEV_SCALE) +
-          0.068 +
-          Math.sin(elapsedSec * 4.4 + seed.phase) * 0.022 * flowParams.waveAmp;
-
-        _dummy.position.set(wx, surfY, wz);
-        _lookTarget.set(wx + _curveTan.x, surfY, wz + _curveTan.z);
-        _dummy.lookAt(_lookTarget);
-        const visibleScale = depthM > 0.02 || Math.abs(seed.lateralNorm) < 0.5 ? 1 : 0.001;
-        _dummy.scale.set(
-          visibleScale,
-          visibleScale,
-          visibleScale * seed.lengthScale * stretchZ,
-        );
-        _dummy.updateMatrix();
-        flowParticlesMesh.setMatrixAt(i, _dummy.matrix);
-      }
-      flowParticlesMesh.instanceMatrix.needsUpdate = true;
     };
 
     const updateWeatherAnimations = (elapsedSec: number, dtSec: number) => {
@@ -1945,8 +2329,8 @@ export function TerrainViewport3D({
         }
         rainMesh.instanceMatrix.needsUpdate = true;
 
-        const activeSplashes = Math.max(18, Math.round(SPLASH_COUNT * atmo.rainIntensity));
-        splashMat.opacity = 0.18 + atmo.rainIntensity * 0.34;
+        const activeSplashes = Math.max(14, Math.round(SPLASH_COUNT * atmo.rainIntensity));
+        splashMat.opacity = 0.09 + atmo.rainIntensity * 0.18;
         for (let i = 0; i < SPLASH_COUNT; i++) {
           if (i >= activeSplashes) {
             _dummy.position.set(0, -50, 0);
@@ -1958,8 +2342,8 @@ export function TerrainViewport3D({
           const sp = splashSeeds[i];
           const cyc = (elapsedSec * sp.speed + sp.phase) % 1;
           const { groundY, depthM } = sampleHeightAtWorld(sp.x, sp.z, curFlood.depths);
-          const surfY = groundY + (depthM > 0.02 ? depthM * ELEV_SCALE : 0.02) + 0.05;
-          const sc = 0.55 + cyc * 2.2;
+          const surfY = groundY + (depthM > 0.02 ? depthM * ELEV_SCALE : 0.02) + 0.04;
+          const sc = 0.45 + cyc * 1.15;
           _dummy.position.set(sp.x, surfY, sp.z);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(sc, 1, sc);
@@ -1998,29 +2382,29 @@ export function TerrainViewport3D({
         const rawX = _curvePt.x + _lateralDir.x * p.lateralOffset;
         const rawZ = _curvePt.z + _lateralDir.z * p.lateralOffset;
         const yaw = Math.atan2(_curveTan.x * p.dir, _curveTan.z * p.dir);
-        const rawGroundY = sampleGroundYAtWorld(rawX, rawZ);
-        const rawSurfY = resolveSurfaceYForMover(rawX, rawZ, p.isBridge);
-        const isElevatedOnBridge = p.isBridge && rawSurfY > rawGroundY + 0.12;
+        const bridgeSample = resolveSurfaceForMover(rawX, rawZ, p.isBridge);
+        const isOnBridgeSpan = p.isBridge && (bridgeSample.onDeck || bridgeSample.inApproach);
 
         // Enforce strict zero-clipping against every building, landmark, fountain, and garden bed
-        const resolved = isElevatedOnBridge
+        const resolved = isOnBridgeSpan
           ? { x: rawX, z: rawZ }
           : resolveNonCollidingPosition(rawX, rawZ, 0.065, solidObstacles);
         const wx = resolved.x;
         const wz = resolved.z;
 
         const { depthM } = sampleHeightAtWorld(wx, wz, curFlood.depths);
-        const surfY = isElevatedOnBridge ? rawSurfY : sampleGroundYAtWorld(wx, wz);
-        const isSubmerged = !isElevatedOnBridge && depthM > 0.42;
+        const isSubmerged = !bridgeSample.onDeck && depthM > 0.42;
 
         p.rig.group.visible = !isSubmerged;
         if (isSubmerged) continue;
 
-        const padLift = p.curveIdx < 3 ? 0.042 : isElevatedOnBridge ? 0.01 : 0.042;
+        const surfY = isOnBridgeSpan
+          ? bridgeSample.y + (bridgeSample.onDeck ? 0.058 : 0.02)
+          : sampleGroundYAtWorld(wx, wz) + 0.042;
         const stride = Math.sin(elapsedSec * 7.5 + p.phase);
         const bob = Math.abs(stride) * 0.008;
 
-        p.rig.group.position.set(wx, surfY + padLift + bob, wz);
+        p.rig.group.position.set(wx, surfY + bob, wz);
         p.rig.group.rotation.y = yaw;
         p.rig.group.scale.setScalar(p.scale);
 
@@ -2057,21 +2441,215 @@ export function TerrainViewport3D({
         elapsedSec,
       );
 
+      // 10a. Real Hydrodynamic Bridge Stress & Extreme-Surge Structural Displacement
+      const curRise = sceneStateRef.current.riverRiseM;
+      for (let bi = 0; bi < bridgeRenderEntries.length; bi++) {
+        const entry = bridgeRenderEntries[bi];
+        const targetDmg = evaluateBridgeHydraulicDamage(entry.span.id, curRise);
+        entry.smoothDamage = THREE.MathUtils.damp(entry.smoothDamage, targetDmg.damage, 2.2, dtSec);
+        if (entry.smoothDamage < 0.004 && targetDmg.damage === 0) {
+          entry.smoothDamage = 0;
+          entry.status = 'intact';
+          entry.group.position.copy(entry.basePos);
+          entry.group.rotation.set(0, entry.baseYaw, 0);
+        } else {
+          entry.status = entry.smoothDamage >= 0.55 ? 'collapsed' : 'stressed';
+          const flow = computeRiverFlowVectorXZ(entry.basePos.x, entry.basePos.z, riverWorldPts);
+          const ratio = targetDmg.damage > 0.001 ? entry.smoothDamage / targetDmg.damage : entry.smoothDamage;
+          const shift = targetDmg.downstreamShift * Math.min(1, ratio);
+          const drop = targetDmg.dropY * Math.min(1, ratio);
+          const rumble = Math.sin(elapsedSec * 9.5 + bi * 2.1) * 0.014 * entry.smoothDamage;
+          entry.group.position.set(
+            entry.basePos.x + flow.fx * shift,
+            entry.basePos.y - drop + rumble,
+            entry.basePos.z + flow.fz * shift,
+          );
+          entry.group.rotation.set(
+            targetDmg.pitchRad * Math.min(1, ratio) + rumble * 0.6,
+            entry.baseYaw + targetDmg.yawTwistRad * Math.min(1, ratio),
+            targetDmg.rollRad * Math.min(1, ratio) + rumble,
+          );
+        }
+      }
+
+      // 10b. Hydrodynamic Riverbank Tree Bending, Uprooting & Downstream Rafting
+      if (curRise > 1.55 || anyTreesDisplaced) {
+        let stillDisplaced = false;
+        for (let i = 0; i < dynamicRiparianTrees.length; i++) {
+          const dtTree = dynamicRiparianTrees[i];
+          const { depthM: bankDepth } = sampleHeightAtWorld(dtTree.baseX, dtTree.baseZ, curFlood.depths);
+          const resp = evaluateTreeHydraulicResponse(bankDepth, curRise, dtTree.rootResistance);
+
+          if (curRise < 1.5) {
+            // Smoothly restore trees to upright rooted positions when flood returns to Normal
+            dtTree.uprooted = false;
+            dtTree.x = dtTree.baseX;
+            dtTree.z = dtTree.baseZ;
+            dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, 0, 4.5, dtSec);
+            if (dtTree.leanRad < 0.01) dtTree.leanRad = 0;
+            else stillDisplaced = true;
+          } else {
+            if (resp.uprooted) {
+              dtTree.uprooted = true;
+            }
+            if (dtTree.uprooted) {
+              stillDisplaced = true;
+              dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, 1.38, 3.2, dtSec);
+              const flow = computeRiverFlowVectorXZ(dtTree.x, dtTree.z, riverWorldPts);
+              const driftSpeed = (0.95 + Math.max(0, curRise - 2.4) * 0.55) * dtSec;
+              dtTree.x += flow.fx * driftSpeed;
+              dtTree.z += flow.fz * driftSpeed;
+              dtTree.spinYaw += dtSec * (0.45 + dtTree.vFrac * 0.5);
+              // Recycle floating tree cleanly upstream when it washes past western boundary
+              if (
+                dtTree.x < -WORLD_WIDTH * 0.48 ||
+                dtTree.z > WORLD_DEPTH * 0.48 ||
+                dtTree.z < -WORLD_DEPTH * 0.48
+              ) {
+                dtTree.x = dtTree.baseX;
+                dtTree.z = dtTree.baseZ;
+              }
+            } else {
+              dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, resp.leanRad, 3.5, dtSec);
+              if (dtTree.leanRad > 0.01) stillDisplaced = true;
+            }
+          }
+
+          const { groundY, depthM } = sampleHeightAtWorld(dtTree.x, dtTree.z, curFlood.depths);
+          const flow = computeRiverFlowVectorXZ(dtTree.x, dtTree.z, riverWorldPts);
+          const flowYaw = Math.atan2(flow.fx, flow.fz);
+          const s = dtTree.s;
+          const yPos = dtTree.uprooted
+            ? groundY + Math.max(0.05, depthM * ELEV_SCALE) + Math.sin(elapsedSec * 3.8 + i) * 0.025
+            : dtTree.baseY;
+          const leanX = Math.sin(dtTree.leanRad) * 0.24 * s * flow.fx;
+          const leanZ = Math.sin(dtTree.leanRad) * 0.24 * s * flow.fz;
+          const tiltRotX = dtTree.uprooted
+            ? 1.38
+            : (dtTree.vFrac2 - 0.5) * 0.14 + dtTree.leanRad;
+          const yawUse = dtTree.uprooted ? dtTree.spinYaw : flowYaw;
+
+          _dummy.position.set(dtTree.x + leanX * 0.45, yPos + (dtTree.uprooted ? 0.04 : 0.15 * s), dtTree.z + leanZ * 0.45);
+          _dummy.rotation.set(tiltRotX, yawUse, (dtTree.vFrac - 0.5) * 0.14);
+          _dummy.scale.set(s * 0.96, s * 1.08, s * 0.96);
+          _dummy.updateMatrix();
+          trunksMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
+
+          _dummy.position.set(dtTree.x + leanX * 1.15, yPos + (dtTree.uprooted ? 0.08 : 0.36 * s * Math.cos(dtTree.leanRad * 0.65)), dtTree.z + leanZ * 1.15);
+          _dummy.rotation.set(tiltRotX * 0.92, yawUse * 0.85, (dtTree.vFrac2 - 0.5) * 0.18);
+          _dummy.scale.set(s * 1.56, s * 1.18, s * 1.48);
+          _dummy.updateMatrix();
+          crownsMainMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
+
+          _dummy.position.set(
+            dtTree.x + leanX * 1.45 + Math.cos(dtTree.ang) * 0.09 * s,
+            yPos + (dtTree.uprooted ? 0.11 : 0.47 * s * Math.cos(dtTree.leanRad * 0.7)),
+            dtTree.z + leanZ * 1.45 + Math.sin(dtTree.ang) * 0.09 * s,
+          );
+          _dummy.rotation.set(tiltRotX * 0.85, yawUse * 1.3 + 1.1, (dtTree.vFrac - 0.5) * 0.2);
+          _dummy.scale.set(s * 1.04, s * 0.86, s * 1.0);
+          _dummy.updateMatrix();
+          crownsTopMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
+        }
+        trunksMesh.instanceMatrix.needsUpdate = true;
+        crownsMainMesh.instanceMatrix.needsUpdate = true;
+        crownsTopMesh.instanceMatrix.needsUpdate = true;
+        anyTreesDisplaced = stillDisplaced;
+      }
+
+      // 10c. Vehicles & Urban Buses (with Real Cox/FEMA Hydrodynamic Flood Sweep Physics!)
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
         const rig = vehicleRigs[i];
-        const rawSurfY = resolveSurfaceYForMover(v.x, v.z, v.isBridge);
-        const rawGroundY = sampleGroundYAtWorld(v.x, v.z);
-        const onElevatedBridge = v.isBridge && rawSurfY > rawGroundY + 0.12;
+        const sw = vehicleSweepStates[i];
+        const bridgeSample = resolveSurfaceForMover(v.x, v.z, v.isBridge);
+        const onBridgeStructure = v.isBridge && (bridgeSample.onDeck || bridgeSample.inApproach);
+        const matchedBridgeEntry = bridgeSample.span
+          ? bridgeRenderEntries.find((e) => e.span.id === bridgeSample.span!.id)
+          : undefined;
+        const onCollapsedBridge =
+          Boolean(bridgeSample.onDeck && matchedBridgeEntry && matchedBridgeEntry.status === 'collapsed');
+
+        const checkX = sw.swept ? sw.x : v.x;
+        const checkZ = sw.swept ? sw.z : v.z;
+        const { groundY: sampleG, depthM: localDepth } = sampleHeightAtWorld(
+          checkX,
+          checkZ,
+          curFlood.depths,
+        );
+        const effectiveDepth = onBridgeStructure && !onCollapsedBridge ? 0 : localDepth;
+        const hydroCheck = isVehicleSweptByFlood(v.kind, effectiveDepth, curRise, onCollapsedBridge);
+
+        if (hydroCheck.swept && curRise >= 1.85) {
+          if (!sw.swept) {
+            sw.swept = true;
+            sw.x = v.x;
+            sw.z = v.z;
+            sw.vx = 0;
+            sw.vz = 0;
+            sw.yaw = v.yaw;
+            sw.roll = 0;
+            sw.pitch = 0;
+            sw.spinRate = (i % 2 === 0 ? 1 : -1) * (0.55 + (v.kind === 'bus' ? 0.15 : 0.45));
+          }
+          const flow = computeRiverFlowVectorXZ(sw.x, sw.z, riverWorldPts);
+          const dragSpeed = Math.max(0.85, hydroCheck.metrics.velocityMs * (v.kind === 'bus' ? 0.34 : 0.52));
+          sw.vx = THREE.MathUtils.damp(sw.vx, flow.fx * dragSpeed, 2.6, dtSec);
+          sw.vz = THREE.MathUtils.damp(sw.vz, flow.fz * dragSpeed, 2.6, dtSec);
+          sw.x += sw.vx * dtSec;
+          sw.z += sw.vz * dtSec;
+          sw.yaw += sw.spinRate * dtSec;
+          sw.roll = Math.sin(elapsedSec * 3.4 + i) * 0.28 + (v.kind === 'bus' ? 0.22 : 0.16);
+          sw.pitch = Math.cos(elapsedSec * 2.9 + i) * 0.14;
+
+          // If vehicle washes past western boundary of corridor, respawn cleanly on its road
+          if (
+            sw.x < -WORLD_WIDTH * 0.48 ||
+            sw.x > WORLD_WIDTH * 0.48 ||
+            sw.z < -WORLD_DEPTH * 0.48 ||
+            sw.z > WORLD_DEPTH * 0.48
+          ) {
+            sw.swept = false;
+          } else {
+            const waterTopY = sampleG + Math.max(0.08, localDepth * ELEV_SCALE);
+            const bob = Math.sin(elapsedSec * 4.5 + i * 1.7) * 0.025;
+            rig.group.position.set(sw.x, waterTopY - 0.03 + hydroCheck.buoyancyLift * 0.25 + bob, sw.z);
+            rig.group.rotation.order = 'YXZ';
+            rig.group.rotation.set(sw.pitch, sw.yaw, sw.roll);
+            rig.brakeLightsMat.emissiveIntensity = 2.4;
+            continue;
+          }
+        } else if (sw.swept) {
+          // Flood receded back toward Normal -> cleanly restore vehicle onto its normal street lane
+          sw.swept = false;
+        }
 
         // Guarantee ZERO vehicles ever clip into any building or landmark footprint
-        const safeVeh = onElevatedBridge
+        const safeVeh = onBridgeStructure
           ? { x: v.x, z: v.z }
           : resolveNonCollidingPosition(v.x, v.z, 0.15, buildingAndLandmarkObstacles);
-        const surfY = onElevatedBridge ? rawSurfY : sampleGroundYAtWorld(safeVeh.x, safeVeh.z);
+        const roadY = onBridgeStructure
+          ? bridgeSample.y
+          : sampleGroundYAtWorld(safeVeh.x, safeVeh.z) + 0.062;
 
-        rig.group.position.set(safeVeh.x, surfY + (onElevatedBridge ? 0.005 : 0.062), safeVeh.z);
-        rig.group.rotation.y = v.yaw;
+        // Smooth pitch alignment along graded bridges and sloped Santo Domingo streets
+        const fwdX = Math.sin(v.yaw);
+        const fwdZ = Math.cos(v.yaw);
+        const aheadY = resolveSurfaceForMover(
+          safeVeh.x + fwdX * 0.18,
+          safeVeh.z + fwdZ * 0.18,
+          v.isBridge,
+        ).y;
+        const behindY = resolveSurfaceForMover(
+          safeVeh.x - fwdX * 0.18,
+          safeVeh.z - fwdZ * 0.18,
+          v.isBridge,
+        ).y;
+        const clampedSlope = Math.max(-0.34, Math.min(0.34, (aheadY - behindY) / 0.36));
+
+        rig.group.position.set(safeVeh.x, roadY + 0.004, safeVeh.z);
+        rig.group.rotation.order = 'YXZ';
+        rig.group.rotation.set(-Math.atan(clampedSlope), v.yaw, 0);
 
         // Spin all 4 wheels according to actual vehicle velocity
         for (let w = 0; w < rig.wheels.length; w++) {
@@ -2094,6 +2672,13 @@ export function TerrainViewport3D({
 
       const camGroundY = sampleGroundYAtWorld(camera.position.x, camera.position.z);
       camera.position.y = clampCameraAboveGround(camera.position.y, camGroundY, 1.25);
+    };
+
+    const syncOrbitControlsOnce = () => {
+      const prevDamp = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = prevDamp;
     };
 
     const afterDraw = (cb: () => void) => {
@@ -2121,32 +2706,72 @@ export function TerrainViewport3D({
       if (disposed) return;
       const now = performance.now();
       const elapsedSec = (now - startTimeMs) / 1000;
-      const dt = Math.min(0.35, Math.max(0.001, (now - lastTimeMs) / 1000));
+      const dt = Math.min(0.25, Math.max(0.001, (now - lastTimeMs) / 1000));
       lastTimeMs = now;
 
-      if (camAnimActive) {
-        const lambda = 7.5;
-        camera.position.x = THREE.MathUtils.damp(camera.position.x, camGoalPos.x, lambda, dt);
-        camera.position.y = THREE.MathUtils.damp(camera.position.y, camGoalPos.y, lambda, dt);
-        camera.position.z = THREE.MathUtils.damp(camera.position.z, camGoalPos.z, lambda, dt);
-        controls.target.x = THREE.MathUtils.damp(controls.target.x, camGoalTarget.x, lambda, dt);
-        controls.target.y = THREE.MathUtils.damp(controls.target.y, camGoalTarget.y, lambda, dt);
-        controls.target.z = THREE.MathUtils.damp(controls.target.z, camGoalTarget.z, lambda, dt);
-        if (
-          camera.position.distanceToSquared(camGoalPos) < 0.02 &&
-          controls.target.distanceToSquared(camGoalTarget) < 0.01
-        ) {
-          camera.position.copy(camGoalPos);
-          controls.target.copy(camGoalTarget);
-          camAnimActive = false;
+      if (tourRunning) {
+        if (tourIntroActive) {
+          tourIntroElapsedSec += dt;
+          const pose = interpolateCameraPose(
+            camStartPos,
+            camStartTarget,
+            camGoalPos,
+            camGoalTarget,
+            tourIntroElapsedSec / CAM_ANIM_DURATION_SEC,
+          );
+          camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+          controls.target.set(pose.target.x, pose.target.y, pose.target.z);
+          camera.lookAt(controls.target);
+          if (pose.done) {
+            tourIntroActive = false;
+            tourElapsedSec = 0;
+          }
+        } else {
+          tourElapsedSec += dt;
+          const rawPose = evaluateAutoTourPose(tourElapsedSec, AUTO_TOUR_STOPS);
+          const safe = sanitizeCameraGoal(
+            [rawPose.pos.x, rawPose.pos.y, rawPose.pos.z],
+            [rawPose.target.x, rawPose.target.y, rawPose.target.z],
+            sampleGroundYAtWorld,
+            1.25,
+            2.6,
+          );
+          camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
+          controls.target.set(safe.target.x, safe.target.y, safe.target.z);
+          camera.lookAt(controls.target);
+          if (rawPose.stopId !== lastReportedTourStopId) {
+            lastReportedTourStopId = rawPose.stopId;
+            onTourStopChangeRef.current?.({
+              id: rawPose.stopId,
+              label: rawPose.label,
+              subtitle: rawPose.subtitle,
+            });
+          }
         }
+      } else if (camAnimActive) {
+        // C²-continuous deterministic camera transition — never fights OrbitControls damping (zero shake!)
+        camAnimElapsedSec += dt;
+        const pose = interpolateCameraPose(
+          camStartPos,
+          camStartTarget,
+          camGoalPos,
+          camGoalTarget,
+          camAnimElapsedSec / CAM_ANIM_DURATION_SEC,
+        );
+        camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+        controls.target.set(pose.target.x, pose.target.y, pose.target.z);
+        camera.lookAt(controls.target);
+        if (pose.done) {
+          camAnimActive = false;
+          syncOrbitControlsOnce();
+          lastLabelSyncMs = 0;
+        }
+      } else {
+        controls.update();
+        enforceCameraGroundBounds();
       }
 
-      controls.update();
-      enforceCameraGroundBounds();
-
       waterUniforms.uTime.value = elapsedSec;
-      updateFlowParticles(elapsedSec, dt);
       updateWeatherAnimations(elapsedSec, dt);
       updateStreetLife(elapsedSec, dt);
 
@@ -2230,13 +2855,14 @@ export function TerrainViewport3D({
       waterUniforms.uFoamIntensity.value = flowParams.foamIntensity;
       waterUniforms.uSedimentMix.value = atmo.sedimentMix;
       waterUniforms.uSunVis.value = atmo.sunVisibility;
+      waterUniforms.uSunDir.value.copy(_sunDir);
+      waterUniforms.uSkyReflectColor.value
+        .setHex(0x6db3eb)
+        .lerp(_colorB.setHex(0x6e7e8f), atmo.cloudDarkness);
 
-      _colorB.setHex(0xd6cbb8);
-      _color.setHex(0xe2f1f2).lerp(_colorB, atmo.sedimentMix * 0.75);
-      for (let i = 0; i < FLOW_PARTICLE_COUNT; i++) {
-        flowParticlesMesh.setColorAt(i, _color);
-      }
-      if (flowParticlesMesh.instanceColor) flowParticlesMesh.instanceColor.needsUpdate = true;
+      // Smoothly transition from strictly channel-confined Normal river (0.0) to active flood overflow (1.0)
+      const floodStage = Math.max(0, Math.min(1, (curRise - 1.35) / 0.85));
+      waterUniforms.uFloodStage.value = floodStage;
 
       const wPos = waterGeo.attributes.position as THREE.BufferAttribute;
       const wCols = WATER_SEGMENTS_X + 1;
@@ -2250,10 +2876,22 @@ export function TerrainViewport3D({
           const groundY = elevToWorldY(groundElev, minElevation);
           const d = bilinearSampleGrid(curFlood.depths, rows, cols, fx, fz);
           const rm = bilinearSampleGrid(riverMask, rows, cols, fx, fz);
-          if (d > 0.02 || rm > 0.2) {
-            wPos.setY(idx, groundY + Math.max(0.12, d * ELEV_SCALE));
+
+          if (floodStage < 0.05) {
+            // Normal conditions: water flows strictly down inside the carved Río Pove channel bed,
+            // NEVER lifting onto banks, Av. Galápagos, boardwalk pilings, or bridge approaches!
+            if (rm > 0.42) {
+              const normalLift = Math.min(0.11, Math.max(0.035, d * ELEV_SCALE * 0.52));
+              wPos.setY(idx, groundY + normalLift);
+            } else {
+              wPos.setY(idx, groundY - 0.06);
+            }
           } else {
-            wPos.setY(idx, groundY - 0.02);
+            if (d > 0.04 || rm > 0.42) {
+              wPos.setY(idx, groundY + Math.max(0.045, d * ELEV_SCALE));
+            } else {
+              wPos.setY(idx, groundY - 0.04);
+            }
           }
         }
       }
@@ -2270,8 +2908,8 @@ export function TerrainViewport3D({
       );
       waterDepthTex.needsUpdate = true;
 
-      for (let i = 0; i < buildingMeta.length; i++) {
-        const b = buildingMeta[i];
+      for (let i = 0; i < gabledHouses.length; i++) {
+        const b = gabledHouses[i];
         const d = curFlood.depths[b.row * cols + b.col];
         if (d >= 0.2) {
           _color.setHex(0xe11d48);
@@ -2280,9 +2918,23 @@ export function TerrainViewport3D({
         } else {
           _color.setHex(b.roofHex);
         }
-        roofsMesh.setColorAt(i, _color);
+        gabledRoofsMesh.setColorAt(i, _color);
       }
-      if (roofsMesh.instanceColor) roofsMesh.instanceColor.needsUpdate = true;
+      if (gabledRoofsMesh.instanceColor) gabledRoofsMesh.instanceColor.needsUpdate = true;
+
+      for (let i = 0; i < terraceHouses.length; i++) {
+        const b = terraceHouses[i];
+        const d = curFlood.depths[b.row * cols + b.col];
+        if (d >= 0.2) {
+          _color.setHex(0xe11d48);
+        } else if (d > 0.04) {
+          _color.setHex(0xf59e0b);
+        } else {
+          _color.setHex(b.roofHex);
+        }
+        terraceRoofsMesh.setColorAt(i, _color);
+      }
+      if (terraceRoofsMesh.instanceColor) terraceRoofsMesh.instanceColor.needsUpdate = true;
 
       while (sheltersGroup.children.length > 0) {
         sheltersGroup.remove(sheltersGroup.children.pop()!);
@@ -2340,25 +2992,97 @@ export function TerrainViewport3D({
 
     updateDynamicSceneRef.current = updateDynamicScene;
     animateCameraToRef.current = (preset: CameraPresetId) => {
+      tourRunning = false;
+      tourIntroActive = false;
       const cfg = CAMERA_PRESETS[preset];
+      const safe = sanitizeCameraGoal(cfg.pos, cfg.target, sampleGroundYAtWorld, 1.25, 2.6);
       if (isSoftwareGl) {
-        camera.position.set(...cfg.pos);
-        controls.target.set(...cfg.target);
-        controls.update();
-        enforceCameraGroundBounds();
+        camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
+        controls.target.set(safe.target.x, safe.target.y, safe.target.z);
+        camera.lookAt(controls.target);
+        syncOrbitControlsOnce();
         lastLabelSyncMs = 0;
       } else {
-        camGoalPos.set(...cfg.pos);
-        camGoalTarget.set(...cfg.target);
+        camStartPos.x = camera.position.x;
+        camStartPos.y = camera.position.y;
+        camStartPos.z = camera.position.z;
+        camStartTarget.x = controls.target.x;
+        camStartTarget.y = controls.target.y;
+        camStartTarget.z = controls.target.z;
+        camGoalPos.x = safe.pos.x;
+        camGoalPos.y = safe.pos.y;
+        camGoalPos.z = safe.pos.z;
+        camGoalTarget.x = safe.target.x;
+        camGoalTarget.y = safe.target.y;
+        camGoalTarget.z = safe.target.z;
+        camAnimElapsedSec = 0;
         camAnimActive = true;
+      }
+    };
+
+    setAutoTourActiveRef.current = (active: boolean) => {
+      if (active) {
+        camAnimActive = false;
+        tourRunning = true;
+        tourElapsedSec = 0;
+        const firstStop = AUTO_TOUR_STOPS[0];
+        const safe = sanitizeCameraGoal(
+          firstStop.pos,
+          firstStop.target,
+          sampleGroundYAtWorld,
+          1.25,
+          2.6,
+        );
+        lastReportedTourStopId = firstStop.id;
+        onTourStopChangeRef.current?.({
+          id: firstStop.id,
+          label: firstStop.label,
+          subtitle: firstStop.subtitle,
+        });
+        if (isSoftwareGl) {
+          tourIntroActive = false;
+          camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
+          controls.target.set(safe.target.x, safe.target.y, safe.target.z);
+          camera.lookAt(controls.target);
+          lastLabelSyncMs = 0;
+        } else {
+          camStartPos.x = camera.position.x;
+          camStartPos.y = camera.position.y;
+          camStartPos.z = camera.position.z;
+          camStartTarget.x = controls.target.x;
+          camStartTarget.y = controls.target.y;
+          camStartTarget.z = controls.target.z;
+          camGoalPos.x = safe.pos.x;
+          camGoalPos.y = safe.pos.y;
+          camGoalPos.z = safe.pos.z;
+          camGoalTarget.x = safe.target.x;
+          camGoalTarget.y = safe.target.y;
+          camGoalTarget.z = safe.target.z;
+          tourIntroElapsedSec = 0;
+          tourIntroActive = true;
+        }
+      } else {
+        if (tourRunning) {
+          tourRunning = false;
+          tourIntroActive = false;
+          syncOrbitControlsOnce();
+        }
       }
     };
 
     const onControlStart = () => {
       camAnimActive = false;
+      if (tourRunning) {
+        tourRunning = false;
+        tourIntroActive = false;
+        syncOrbitControlsOnce();
+        onStopAutoTourRef.current?.();
+      }
     };
     const onControlChange = () => {
-      enforceCameraGroundBounds();
+      if (!camAnimActive && !tourRunning) {
+        enforceCameraGroundBounds();
+      }
       lastLabelSyncMs = 0;
     };
     controls.addEventListener('start', onControlStart);
@@ -2435,19 +3159,25 @@ export function TerrainViewport3D({
       wallCommMat.dispose();
       wallResMat.dispose();
       wallModMat.dispose();
-      roofGeo.dispose();
-      roofMat.dispose();
+      foundationGeo.dispose();
+      foundationMat.dispose();
+      gabledRoofGeo.dispose();
+      gabledRoofMat.dispose();
+      terraceRoofGeo.dispose();
+      terraceRoofMat.dispose();
+      waterTankGeo.dispose();
+      waterTankMat.dispose();
       trunkGeo.dispose();
       trunkMat.dispose();
       crownGeo.dispose();
       crownMat.dispose();
       boulderGeo.dispose();
       boulderMat.dispose();
+      bushGeo.dispose();
+      bushMat.dispose();
       waterGeo.dispose();
       waterMat.dispose();
       waterDepthTex.dispose();
-      particleGeo.dispose();
-      particleMat.dispose();
       for (const cp of volumetricClouds) {
         cp.mat.dispose();
       }
@@ -2470,6 +3200,10 @@ export function TerrainViewport3D({
       animateCameraToRef.current?.(cameraPreset);
     }
   }, [cameraPreset, cameraTrigger]);
+
+  useEffect(() => {
+    setAutoTourActiveRef.current?.(autoTourActive);
+  }, [autoTourActive]);
 
   if (webglError) {
     return (

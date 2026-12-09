@@ -1,12 +1,13 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   CACHED_WEATHER_FORECAST,
   CORRIDOR_CENTER,
-  WeatherDayForecast,
+  type WeatherDayForecast,
 } from './src/data/santoDomingoData.ts';
 import { classifyInamhiLitoral } from './src/sim/inamhi.ts';
 
@@ -284,7 +285,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req: Request, res: Response) => {
+    app.use((_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

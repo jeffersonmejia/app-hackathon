@@ -179,8 +179,103 @@ export function resolveNonCollidingPosition(
 }
 
 /**
+ * Returns the 4 world-space XZ corners of a 2D oriented bounding box.
+ */
+export function getOBBCorners(box: SolidObstacle2D, pad = 0): WorldPointXZ[] {
+  const hw = box.halfW + pad;
+  const hd = box.halfD + pad;
+  const local: [number, number][] = [
+    [-hw, -hd],
+    [hw, -hd],
+    [hw, hd],
+    [-hw, hd],
+  ];
+  return local.map(([lx, lz]) => ({
+    x: box.cx + lx * box.cosY + lz * box.sinY,
+    z: box.cz - lx * box.sinY + lz * box.cosY,
+  }));
+}
+
+/**
+ * Exact 2D Separating Axis Theorem (SAT) overlap test between two oriented bounding boxes.
+ * Returns true if the two OBBs (inflated by optional margin `pad`) intersect or touch.
+ */
+export function doOBBsOverlap(a: SolidObstacle2D, b: SolidObstacle2D, pad = 0): boolean {
+  const cornersA = getOBBCorners(a, pad * 0.5);
+  const cornersB = getOBBCorners(b, pad * 0.5);
+  const axes: [number, number][] = [
+    [a.cosY, -a.sinY],
+    [a.sinY, a.cosY],
+    [b.cosY, -b.sinY],
+    [b.sinY, b.cosY],
+  ];
+
+  for (let i = 0; i < axes.length; i++) {
+    const [ax, az] = axes[i];
+    let minA = Infinity;
+    let maxA = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const p = cornersA[k].x * ax + cornersA[k].z * az;
+      if (p < minA) minA = p;
+      if (p > maxA) maxA = p;
+    }
+    let minB = Infinity;
+    let maxB = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const p = cornersB[k].x * ax + cornersB[k].z * az;
+      if (p < minB) minB = p;
+      if (p > maxB) maxB = p;
+    }
+    if (maxA < minB || maxB < minA) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Exact clearance check between a rotated building OBB and a road polyline corridor.
+ * Tests center, all 4 rotated corners, and all 4 edge midpoints against every road segment
+ * so no building corner can ever clip into an asphalt lane or concrete sidewalk.
+ */
+export function doesOBBOverlapRoadCorridor(
+  box: SolidObstacle2D,
+  road: RoadCorridor2D,
+  extraMargin = 0.04,
+): boolean {
+  const minDist = road.halfWidth + extraMargin;
+  const corners = getOBBCorners(box, 0);
+  const samplePts: WorldPointXZ[] = [
+    { x: box.cx, z: box.cz },
+    ...corners,
+    { x: (corners[0].x + corners[1].x) * 0.5, z: (corners[0].z + corners[1].z) * 0.5 },
+    { x: (corners[1].x + corners[2].x) * 0.5, z: (corners[1].z + corners[2].z) * 0.5 },
+    { x: (corners[2].x + corners[3].x) * 0.5, z: (corners[2].z + corners[3].z) * 0.5 },
+    { x: (corners[3].x + corners[0].x) * 0.5, z: (corners[3].z + corners[0].z) * 0.5 },
+  ];
+
+  // Also test if any road segment vertex or midpoint falls directly inside the OBB
+  for (let s = 0; s < road.points.length - 1; s++) {
+    const a = road.points[s];
+    const c = road.points[s + 1];
+    for (let p = 0; p < samplePts.length; p++) {
+      const sp = samplePts[p];
+      if (pointToSegmentDistanceXZ(sp.x, sp.z, a.x, a.z, c.x, c.z) < minDist) {
+        return true;
+      }
+    }
+    const midX = (a.x + c.x) * 0.5;
+    const midZ = (a.z + c.z) * 0.5;
+    if (signedClearancePointToOBB(midX, midZ, minDist, box) < 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Filters generic urban buildings so ZERO buildings overlap any 3D road corridor,
- * concrete sidewalk, bridge span, or handcrafted landmark footprint.
+ * concrete sidewalk, bridge span, handcrafted landmark, river channel, or each other.
  */
 export function filterBuildingsOutsideCorridors<
   T extends { x: number; z: number; widthScale: number; depthScale: number; yawRad: number },
@@ -189,35 +284,53 @@ export function filterBuildingsOutsideCorridors<
   roadCorridors: readonly RoadCorridor2D[],
   reservedObstacles: readonly SolidObstacle2D[],
   extraRoadMargin = 0.05,
+  isBlockedPoint?: (x: number, z: number) => boolean,
 ): T[] {
   const out: T[] = [];
+  const acceptedOBBs: SolidObstacle2D[] = [];
 
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
-    const bHalfExtent = Math.max(b.widthScale, b.depthScale) * 0.46;
+    const box = createOBB(`cand_${i}`, b.x, b.z, b.widthScale, b.depthScale, b.yawRad);
 
-    // 1. Check clearance from every road & sidewalk corridor
+    // 1. Check exact corner & edge clearance from every road & sidewalk corridor
     let blocksRoad = false;
     for (let r = 0; r < roadCorridors.length && !blocksRoad; r++) {
-      const road = roadCorridors[r];
-      const minClearance = road.halfWidth + bHalfExtent + extraRoadMargin;
-      for (let s = 0; s < road.points.length - 1; s++) {
-        const a = road.points[s];
-        const c = road.points[s + 1];
-        const d = pointToSegmentDistanceXZ(b.x, b.z, a.x, a.z, c.x, c.z);
-        if (d < minClearance) {
-          blocksRoad = true;
-          break;
-        }
+      if (doesOBBOverlapRoadCorridor(box, roadCorridors[r], extraRoadMargin)) {
+        blocksRoad = true;
       }
     }
     if (blocksRoad) continue;
 
-    // 2. Check clearance from reserved landmark & bridge OBB footprints
-    if (isPointInsideAnyObstacle(b.x, b.z, bHalfExtent + 0.04, reservedObstacles)) {
-      continue;
+    // 2. Check exact SAT OBB overlap against every reserved landmark & bridge footprint
+    let overlapsReserved = false;
+    for (let k = 0; k < reservedObstacles.length; k++) {
+      if (doOBBsOverlap(box, reservedObstacles[k], 0.08)) {
+        overlapsReserved = true;
+        break;
+      }
+    }
+    if (overlapsReserved) continue;
+
+    // 3. Check optional blocked terrain mask (river channel / steep unstable riverbank)
+    if (isBlockedPoint) {
+      const pts = [{ x: b.x, z: b.z }, ...getOBBCorners(box, 0.06)];
+      if (pts.some((pt) => isBlockedPoint(pt.x, pt.z))) {
+        continue;
+      }
     }
 
+    // 4. Prevent building-to-building collapse / overlap with already accepted buildings
+    let overlapsSibling = false;
+    for (let k = 0; k < acceptedOBBs.length; k++) {
+      if (doOBBsOverlap(box, acceptedOBBs[k], 0.05)) {
+        overlapsSibling = true;
+        break;
+      }
+    }
+    if (overlapsSibling) continue;
+
+    acceptedOBBs.push(box);
     out.push(b);
   }
 

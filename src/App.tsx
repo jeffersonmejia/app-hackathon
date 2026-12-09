@@ -21,19 +21,11 @@ import {
 } from './sim/hydrology';
 import { findSafeEvacuationRoute } from './sim/routing';
 import { ZaracayAmbientAudio } from './sim/ambientAudio';
+import { stepProgressiveConditions } from './sim/floodPhysics';
+import { AUTO_TOUR_STOPS } from './sim/cameraTour';
 import { CameraPresetId, TerrainViewport3D } from './components/TerrainViewport3D';
 import { ActiveModalId, FloatingSimHud } from './components/FloatingSimHud';
 import { EvacuationPlanData, SimModals } from './components/SimModals';
-import {
-  DriveFileItem,
-  deleteDriveFile,
-  getCachedDriveToken,
-  initDriveAuth,
-  listDriveFiles,
-  signInWithGoogleDrive,
-  signOutGoogleDrive,
-  uploadTextReportToDrive,
-} from './services/googleDrive';
 
 type WeatherDayWithInamhi = WeatherDayForecast & {
   inamhi: ReturnType<typeof classifyInamhiLitoral>;
@@ -43,17 +35,24 @@ export default function App() {
   const terrain = useMemo(() => buildSantoDomingoTerrain(), []);
 
   const [conditions, setConditions] = useState<SimulationConditions>(
-    SCENARIO_PRESETS.nino_moderado.conditions,
+    SCENARIO_PRESETS.normal.conditions,
+  );
+  const [targetConditions, setTargetConditions] = useState<SimulationConditions>(
+    SCENARIO_PRESETS.normal.conditions,
   );
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>('panoramica');
   const [cameraTrigger, setCameraTrigger] = useState(0);
+  const [autoTourActive, setAutoTourActive] = useState(false);
+  const [tourStopInfo, setTourStopInfo] = useState<{ label: string; subtitle: string } | null>(
+    null,
+  );
   const [activeModal, setActiveModal] = useState<ActiveModalId>(null);
   const [dockExpanded, setDockExpanded] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
 
   const audioRef = useRef<ZaracayAmbientAudio | null>(null);
   const cameraZoneRef = useRef<{ x: number; z: number }>({ x: 0, z: -0.5 });
-  const latestAudioStateRef = useRef({ rain24hMm: conditions.rain24hMm, riverRiseM: 2.0 });
+  const latestAudioStateRef = useRef({ rain24hMm: conditions.rain24hMm, riverRiseM: 0.93 });
 
   const [weatherDays, setWeatherDays] = useState<WeatherDayWithInamhi[]>(() =>
     CACHED_WEATHER_FORECAST.map((d) => ({
@@ -80,33 +79,6 @@ export default function App() {
   const [evacuationPlan, setEvacuationPlan] = useState<EvacuationPlanData | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-
-  // Google Drive integration state (OAuth token remains strictly in-memory inside googleDrive.ts)
-  const [driveConnected, setDriveConnected] = useState(false);
-  const [driveUserName, setDriveUserName] = useState<string | null>(null);
-  const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
-  const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
-  const [driveLoading, setDriveLoading] = useState(false);
-  const [driveUploading, setDriveUploading] = useState(false);
-  const [driveError, setDriveError] = useState<string | null>(null);
-  const [driveStatusMessage, setDriveStatusMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const unsubscribe = initDriveAuth(
-      (user) => {
-        setDriveConnected(true);
-        setDriveUserName(user.displayName);
-        setDriveUserEmail(user.email);
-      },
-      () => {
-        setDriveConnected(false);
-        setDriveUserName(null);
-        setDriveUserEmail(null);
-        setDriveFiles([]);
-      },
-    );
-    return unsubscribe;
-  }, []);
 
   useEffect(() => {
     const audio = new ZaracayAmbientAudio();
@@ -139,6 +111,28 @@ export default function App() {
     };
   }, []);
 
+  const isRampingScenario =
+    Math.abs(conditions.rain24hMm - targetConditions.rain24hMm) >= 0.05 ||
+    Math.abs(conditions.soilSaturationPct - targetConditions.soilSaturationPct) >= 0.05 ||
+    Math.abs(conditions.culvertBlockagePct - targetConditions.culvertBlockagePct) >= 0.05 ||
+    Math.abs(conditions.upstreamInflowPct - targetConditions.upstreamInflowPct) >= 0.05;
+
+  // Smoothly ramp precipitation, soil saturation, culvert blockage, and river surge over ~4.5s
+  useEffect(() => {
+    if (!isRampingScenario) return;
+    let lastTickMs = performance.now();
+    const timerId = window.setInterval(() => {
+      const now = performance.now();
+      const dtSec = Math.min(0.2, Math.max(0.02, (now - lastTickMs) / 1000));
+      lastTickMs = now;
+      setConditions((prev) => {
+        const { next } = stepProgressiveConditions(prev, targetConditions, dtSec, 4.5);
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(timerId);
+  }, [isRampingScenario, targetConditions]);
+
   const hydrology = useMemo(() => computeHydrologySummary(conditions), [conditions]);
   latestAudioStateRef.current = {
     rain24hMm: conditions.rain24hMm,
@@ -153,11 +147,18 @@ export default function App() {
     });
   }, [conditions.rain24hMm, hydrology.riverRiseM]);
 
+  // Quantize intermediate river stage steps during progressive storm ramps for smooth flood expansion without frame drops
+  const floodQueryRiseM = isRampingScenario
+    ? Math.round(hydrology.riverRiseM * 16) / 16
+    : hydrology.riverRiseM;
+
   const flood = useMemo(() => {
     const cacheKey =
-      conditions.scenarioId !== 'inamhi_vivo' ? conditions.scenarioId : undefined;
-    return getScenarioFloodResult(terrain, hydrology.riverRiseM, cacheKey);
-  }, [terrain, conditions.scenarioId, hydrology.riverRiseM]);
+      !isRampingScenario && conditions.scenarioId !== 'inamhi_vivo'
+        ? conditions.scenarioId
+        : undefined;
+    return getScenarioFloodResult(terrain, floodQueryRiseM, cacheKey);
+  }, [terrain, conditions.scenarioId, floodQueryRiseM, isRampingScenario]);
 
   const route = useMemo(
     () =>
@@ -185,7 +186,9 @@ export default function App() {
   };
 
   const handleSelectScenario = (id: Exclude<ScenarioId, 'inamhi_vivo'>) => {
-    setConditions(SCENARIO_PRESETS[id].conditions);
+    const nextTarget = SCENARIO_PRESETS[id].conditions;
+    setTargetConditions(nextTarget);
+    setConditions((prev) => ({ ...prev, scenarioId: id }));
     setSelectedWeatherDayIdx(null);
     setEvacuationPlan(null);
     setPlanError(null);
@@ -195,20 +198,24 @@ export default function App() {
     const day = weatherDays[dayIdx];
     if (!day) return;
     setSelectedWeatherDayIdx(dayIdx);
-    setConditions(
-      buildConditionsFromWeatherDay(
-        day.precipitationMm,
-        day.soilMoisturePct,
-        conditions.culvertBlockagePct,
-        conditions.upstreamInflowPct,
-      ),
+    const nextTarget = buildConditionsFromWeatherDay(
+      day.precipitationMm,
+      day.soilMoisturePct,
+      targetConditions.culvertBlockagePct,
+      targetConditions.upstreamInflowPct,
     );
+    setTargetConditions(nextTarget);
+    setConditions((prev) => ({ ...prev, scenarioId: 'inamhi_vivo' }));
     setEvacuationPlan(null);
     setPlanError(null);
   };
 
   const handleUpdateConditions = (patch: Partial<SimulationConditions>) => {
-    setConditions((prev) => ({ ...prev, ...patch }));
+    setConditions((prev) => {
+      const merged = { ...prev, ...patch };
+      setTargetConditions(merged);
+      return merged;
+    });
     setSelectedWeatherDayIdx(null);
     setEvacuationPlan(null);
     setPlanError(null);
@@ -243,13 +250,70 @@ export default function App() {
   };
 
   const handleSelectCameraPreset = (preset: CameraPresetId) => {
+    setAutoTourActive(false);
+    setTourStopInfo(null);
     setCameraPreset(preset);
     setCameraTrigger((n) => n + 1);
   };
 
+  const handleToggleAutoTour = () => {
+    setAutoTourActive((prev) => {
+      const next = !prev;
+      if (next) {
+        const firstStop = AUTO_TOUR_STOPS[0];
+        setTourStopInfo({ label: firstStop.label, subtitle: firstStop.subtitle });
+      } else {
+        setTourStopInfo(null);
+      }
+      return next;
+    });
+  };
+
+  const buildInstantEvacuationPlan = (scenarioLabel: string): EvacuationPlanData => {
+    const shelterName = route.targetShelter?.name ?? 'Punto seguro en cota alta';
+    const mainStreets =
+      route.streetsUsed.length > 0 ? route.streetsUsed.join(' → ') : 'vías altas de Barrio Zaracay';
+    const urgencyLevel: EvacuationPlanData['urgencyLevel'] =
+      route.startDepthM >= 0.45
+        ? 'EVACUACION_INMEDIATA'
+        : route.startDepthM >= 0.15 || hydrology.riverRiseM >= 2.2
+          ? 'PREVENTIVO'
+          : 'ZONA_SEGURA';
+
+    const summary =
+      route.startDepthM >= 0.15
+        ? `Tu punto en ${selectedPoint.label} registra ${route.startDepthM.toFixed(2)} m de agua en ${scenarioLabel}. Evacúa de inmediato por ${mainStreets} hacia ${shelterName}, a ${route.distanceM} m (${route.walkMinutes} min a pie).`
+        : `Tu punto en ${selectedPoint.label} se mantiene en zona seca (${route.startElevationM.toFixed(1)} m s.n.m.) bajo ${scenarioLabel} con crecida de +${hydrology.riverRiseM.toFixed(2)} m en el Río Pove. Si el nivel sube, dirígete por ${mainStreets} hacia ${shelterName} (${route.walkMinutes} min a pie).`;
+
+    const steps =
+      urgencyLevel === 'ZONA_SEGURA'
+        ? [
+            `Mantén preparada tu mochila de emergencia y vigila el cauce del Río Pove y los boletines INAMHI (${hydrology.inamhi.label}).`,
+            `Reconoce la salida más directa hacia cota alta tomando ${mainStreets}.`,
+            `En caso de lluvia intensa o alerta de desbordamiento, trasládate a pie hacia ${shelterName} (${route.distanceM} m, ${route.walkMinutes} min).`,
+          ]
+        : [
+            `Corta la energía eléctrica y el gas de tu vivienda y toma documentos personales, agua y linterna.`,
+            `Sal a pie sin cruzar zonas con corriente fuerte siguiendo la ruta segura por ${mainStreets}.`,
+            `Llega al punto de refugio en cota alta: ${shelterName} (${route.distanceM} m, aprox. ${route.walkMinutes} min a pie).`,
+            `Reporta novedades al ECU 911 y espera confirmación oficial del GAD Municipal de Santo Domingo antes de retornar.`,
+          ];
+
+    const climateOutlook = `Escala INAMHI Región Litoral: ${hydrology.inamhi.label} (${conditions.rain24hMm} mm en 24h, saturación de suelo ${conditions.soilSaturationPct}% y obstrucción en ductos del ${conditions.culvertBlockagePct}%).`;
+    const safetyTip =
+      'Nunca intentes cruzar el Río Pove ni calles con agua por encima de los tobillos; ante cualquier emergencia en Santo Domingo llama de inmediato al ECU 911.';
+
+    return {
+      urgencyLevel,
+      summary,
+      steps,
+      climateOutlook,
+      safetyTip,
+    };
+  };
+
   const handleGeneratePlan = async () => {
     setActiveModal('plan');
-    setIsGenerating(true);
     setPlanError(null);
 
     const scenarioLabel =
@@ -258,6 +322,10 @@ export default function App() {
           ? `Pronóstico INAMHI (${weatherDays[selectedWeatherDayIdx]?.label})`
           : 'Condiciones Hidrometeorológicas Personalizadas'
         : SCENARIO_PRESETS[conditions.scenarioId].label;
+
+    // Show accurate visual evacuation plan immediately on screen (no waiting or Drive required)
+    setEvacuationPlan(buildInstantEvacuationPlan(scenarioLabel));
+    setIsGenerating(true);
 
     const upcomingSummary = weatherDays
       .map((d) => `${d.label}: ${d.precipitationMm.toFixed(1)} mm (${d.inamhi.label})`)
@@ -290,144 +358,26 @@ export default function App() {
 
       const payload = (await response.json()) as {
         plan?: EvacuationPlanData;
-        error?: string;
       };
 
-      if (!response.ok || !payload.plan) {
-        throw new Error(payload.error || 'Error al generar el plan de evacuación.');
+      if (response.ok && payload.plan) {
+        setEvacuationPlan(payload.plan);
       }
-
-      setEvacuationPlan(payload.plan);
-    } catch (err) {
-      setPlanError(
-        err instanceof Error ? err.message : 'No se pudo generar el plan de evacuación.',
-      );
+    } catch {
+      // Keep the instant hydrologic evacuation plan displayed cleanly on screen
     } finally {
       setIsGenerating(false);
-    }
-  };
-
-  const handleRefreshDriveFiles = async (tokenOverride?: string) => {
-    const token = tokenOverride ?? getCachedDriveToken();
-    if (!token) {
-      setDriveConnected(false);
-      return;
-    }
-    setDriveLoading(true);
-    setDriveError(null);
-    try {
-      const files = await listDriveFiles(token, 15);
-      setDriveFiles(files);
-    } catch (err) {
-      setDriveError(
-        err instanceof Error ? err.message : 'No se pudo cargar la lista de Google Drive.',
-      );
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const handleSignInDrive = async () => {
-    setDriveLoading(true);
-    setDriveError(null);
-    setDriveStatusMessage(null);
-    try {
-      const { user, accessToken } = await signInWithGoogleDrive();
-      setDriveConnected(true);
-      setDriveUserName(user.displayName);
-      setDriveUserEmail(user.email);
-      await handleRefreshDriveFiles(accessToken);
-    } catch (err) {
-      setDriveError(
-        err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google Drive.',
-      );
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const handleSignOutDrive = async () => {
-    setDriveError(null);
-    setDriveStatusMessage(null);
-    await signOutGoogleDrive();
-    setDriveConnected(false);
-    setDriveUserName(null);
-    setDriveUserEmail(null);
-    setDriveFiles([]);
-  };
-
-  const handleSaveReportToDrive = async () => {
-    const token = getCachedDriveToken();
-    if (!token) {
-      setActiveModal('drive');
-      return;
-    }
-    setDriveUploading(true);
-    setDriveError(null);
-    setDriveStatusMessage(null);
-    try {
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-      const fileName = `Reporte-Zaracay-Rio-Pove-${stamp}.txt`;
-      const lines = [
-        'GEMELO DIGITAL DEL BARRIO - BARRIO ZARACAY Y RÍO POVE (SANTO DOMINGO)',
-        `Fecha de generación: ${new Date().toLocaleString('es-EC')}`,
-        `Ubicación evaluada: ${selectedPoint.label} (${selectedPoint.lat.toFixed(5)}, ${selectedPoint.lon.toFixed(5)})`,
-        `Alerta INAMHI: ${hydrology.inamhi.label} (${hydrology.inamhi.rangeLabel})`,
-        `Lluvia 24h: ${conditions.rain24hMm} mm | Nivel Río Pove: +${hydrology.riverRiseM.toFixed(2)} m`,
-        `Área anegada: ${flood.floodedPercent.toFixed(1)}% | Lámina máxima: ${flood.maxDepthM.toFixed(2)} m`,
-        `Refugio asignado: ${route.targetShelter?.name ?? 'Cota alta'} (${route.distanceM} m, ${route.walkMinutes} min a pie)`,
-        `Vías sugeridas: ${route.streetsUsed.join(' -> ')}`,
-      ];
-      if (evacuationPlan) {
-        lines.push(
-          '',
-          `NIVEL DE URGENCIA: ${evacuationPlan.urgencyLevel}`,
-          evacuationPlan.summary,
-          '',
-          'PASOS DE EVACUACIÓN:',
-          ...evacuationPlan.steps.map((s, i) => `${i + 1}. ${s}`),
-          '',
-          `PRONÓSTICO PRÓXIMO: ${evacuationPlan.climateOutlook}`,
-          `RECOMENDACIÓN CLAVE: ${evacuationPlan.safetyTip}`,
-        );
-      }
-      const created = await uploadTextReportToDrive(token, fileName, lines.join('\n'));
-      setDriveStatusMessage(`Guardado en Google Drive: ${created.name}`);
-      await handleRefreshDriveFiles(token);
-    } catch (err) {
-      setDriveError(
-        err instanceof Error ? err.message : 'No se pudo subir el reporte a Google Drive.',
-      );
-    } finally {
-      setDriveUploading(false);
-    }
-  };
-
-  const handleDeleteDriveFile = async (fileId: string) => {
-    const token = getCachedDriveToken();
-    if (!token) {
-      setDriveConnected(false);
-      return;
-    }
-    setDriveError(null);
-    setDriveStatusMessage(null);
-    try {
-      await deleteDriveFile(token, fileId);
-      setDriveFiles((prev) => prev.filter((f) => f.id !== fileId));
-      setDriveStatusMessage('Archivo eliminado correctamente de Google Drive.');
-    } catch (err) {
-      setDriveError(
-        err instanceof Error ? err.message : 'No se pudo eliminar el archivo de Google Drive.',
-      );
     }
   };
 
   return (
     <main
       id="simulador"
-      data-scenario={conditions.scenarioId}
+      data-scenario={targetConditions.scenarioId}
       data-river-rise={hydrology.riverRiseM.toFixed(2)}
-      data-rain-mm={conditions.rain24hMm}
+      data-rain-mm={Math.round(conditions.rain24hMm)}
+      data-ramping={isRampingScenario ? 'true' : 'false'}
+      data-auto-tour={autoTourActive ? 'true' : 'false'}
       data-camera-preset={cameraPreset}
       data-sound-enabled={soundEnabled ? 'true' : 'false'}
       className="relative w-screen h-screen overflow-hidden bg-slate-900 select-none"
@@ -443,6 +393,14 @@ export default function App() {
         onSelectCell={handleSelectCell}
         cameraPreset={cameraPreset}
         cameraTrigger={cameraTrigger}
+        autoTourActive={autoTourActive}
+        onStopAutoTour={() => {
+          setAutoTourActive(false);
+          setTourStopInfo(null);
+        }}
+        onTourStopChange={(stop) => {
+          setTourStopInfo({ label: stop.label, subtitle: stop.subtitle });
+        }}
         onCameraZoneChange={(pos) => {
           cameraZoneRef.current = pos;
           audioRef.current?.update({
@@ -458,6 +416,7 @@ export default function App() {
 
       <FloatingSimHud
         conditions={conditions}
+        targetScenarioId={targetConditions.scenarioId}
         hydrology={hydrology}
         flood={flood}
         weatherDays={weatherDays}
@@ -466,22 +425,21 @@ export default function App() {
         selectedPoint={selectedPoint}
         route={route}
         cameraPreset={cameraPreset}
+        autoTourActive={autoTourActive}
+        tourStopInfo={tourStopInfo}
         dockExpanded={dockExpanded}
         soundEnabled={soundEnabled}
-        driveConnected={driveConnected}
         hasPlan={Boolean(evacuationPlan)}
         isGenerating={isGenerating}
         onToggleDock={() => setDockExpanded((v) => !v)}
         onToggleSound={handleToggleSound}
+        onToggleAutoTour={handleToggleAutoTour}
         onSelectCameraPreset={handleSelectCameraPreset}
         onSelectScenario={handleSelectScenario}
         onSelectWeatherDay={handleSelectWeatherDay}
         onUpdateConditions={handleUpdateConditions}
         onResetDefaultPoint={handleResetDefaultPoint}
-        onOpenModal={(m) => {
-          setDriveStatusMessage(null);
-          setActiveModal(m);
-        }}
+        onOpenModal={(m) => setActiveModal(m)}
         onGenerateAndOpenPlan={handleGeneratePlan}
       />
 
@@ -500,24 +458,10 @@ export default function App() {
         plan={evacuationPlan}
         error={planError}
         isGenerating={isGenerating}
-        driveConnected={driveConnected}
-        driveUserName={driveUserName}
-        driveUserEmail={driveUserEmail}
-        driveFiles={driveFiles}
-        driveLoading={driveLoading}
-        driveUploading={driveUploading}
-        driveError={driveError}
-        driveStatusMessage={driveStatusMessage}
         onSelectScenario={handleSelectScenario}
         onSelectWeatherDay={handleSelectWeatherDay}
         onUpdateConditions={handleUpdateConditions}
         onGeneratePlan={handleGeneratePlan}
-        onSignInDrive={handleSignInDrive}
-        onSignOutDrive={handleSignOutDrive}
-        onRefreshDriveFiles={() => void handleRefreshDriveFiles()}
-        onSaveReportToDrive={() => void handleSaveReportToDrive()}
-        onDeleteDriveFile={handleDeleteDriveFile}
-        onOpenDriveModal={() => setActiveModal('drive')}
       />
     </main>
   );

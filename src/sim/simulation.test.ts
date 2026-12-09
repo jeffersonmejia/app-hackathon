@@ -393,6 +393,36 @@ test('Traffic light phases cycle cleanly and vehicles stop and wait behind RED s
     vehicles[0].x > 0.5,
     `Taxi should cross cleanly past intersection on green light, got x=${vehicles[0].x.toFixed(3)}`,
   );
+
+  // 3. Two opposing urban buses on the same avenue must pass each other smoothly without deadlock AND obey RED lights
+  const buses = createTrafficVehicles(
+    [
+      { id: 10, roadIdx: 0, dir: 1, slotIndexInLane: 0, totalInLane: 1, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: false },
+      { id: 11, roadIdx: 0, dir: -1, slotIndexInLane: 0, totalInLane: 1, kind: 'bus', bodyHex: 0x1a2d6d, isBridge: false },
+    ],
+    ewRoad,
+  );
+  buses[0].t = 0.25; // x = -5 heading East (+X)
+  buses[1].t = 0.75; // x = +5 heading West (-X)
+  buses[0].currentSpeedWorld = buses[0].maxSpeedWorld;
+  buses[1].currentSpeedWorld = buses[1].maxSpeedWorld;
+
+  // On GREEN light (elapsedSec = 1.0), both buses must cruise past each other cleanly without freezing
+  for (let i = 0; i < 120; i++) {
+    stepTrafficVehicles(buses, ewRoad, 0.05, () => 0, signals, 1.0);
+  }
+  assert.ok(buses[0].x > 1.5, `Eastbound bus should cross past opposing bus cleanly, got x=${buses[0].x.toFixed(3)}`);
+  assert.ok(buses[1].x < -1.5, `Westbound bus should cross past opposing bus cleanly, got x=${buses[1].x.toFixed(3)}`);
+
+  // Now approach RED light with Eastbound bus from x = -1.9 -> must brake and stop behind stop line
+  buses[0].t = 0.405;
+  buses[0].currentSpeedWorld = buses[0].maxSpeedWorld;
+  for (let i = 0; i < 60; i++) {
+    stepTrafficVehicles(buses, ewRoad, 0.05, () => 0, signals, 11.0);
+  }
+  assert.equal(buses[0].signalStopped, true, 'Urban bus must stop and wait at RED traffic light');
+  assert.ok(buses[0].currentSpeedWorld < 0.05, `Urban bus speed at RED light should be ~0, got ${buses[0].currentSpeedWorld.toFixed(3)}`);
+  assert.ok(buses[0].x < -0.65, `Urban bus front must remain behind stop line at RED light, got x=${buses[0].x.toFixed(3)}`);
 });
 
 test('Spatial ambient zone weights, INAMHI storm thunder tiers, and new TuTi/bank landmarks validate cleanly', async () => {
@@ -475,6 +505,349 @@ test('Spatial ambient zone weights, INAMHI storm thunder tiers, and new TuTi/ban
     }
   }
 });
+
+test('Bank-matched graded bridges join street banks seamlessly and zero landmarks or buildings collide', async () => {
+  const { BRIDGES, STREET_SEGMENTS } = await import('../data/santoDomingoData');
+  const {
+    bridgeLocalToWorld,
+    computeBridgeDeckSpan,
+    isInsideBridgeDeckInterior,
+    sampleBridgeSurfaceAt,
+  } = await import('./bridgeMath');
+  const { VEHICLE_TRAFFIC_ROUTES, ZARACAY_LANDMARKS } = await import('./waterSceneMath');
+  const {
+    createOBB,
+    doOBBsOverlap,
+    doesOBBOverlapRoadCorridor,
+    filterBuildingsOutsideCorridors,
+    getOBBCorners,
+  } = await import('./collisionGuard');
+
+  const WORLD_WIDTH = 35.0;
+  const WORLD_DEPTH = 25.0;
+  const terrain = buildSantoDomingoTerrain();
+  const { rows, cols, elevations, riverMask, minElevation, bounds } = terrain;
+  const elevToWorldY = (e: number) => 0.25 + (e - minElevation) * 0.175;
+  const bilinear = (grid: Float32Array, fx: number, fz: number) => {
+    const gx = fx * (cols - 1);
+    const gz = fz * (rows - 1);
+    const c0 = Math.floor(gx);
+    const c1 = Math.min(cols - 1, c0 + 1);
+    const r0 = Math.floor(gz);
+    const r1 = Math.min(rows - 1, r0 + 1);
+    const tx = gx - c0;
+    const tz = gz - r0;
+    const top = grid[r0 * cols + c0] * (1 - tx) + grid[r0 * cols + c1] * tx;
+    const bot = grid[r1 * cols + c0] * (1 - tx) + grid[r1 * cols + c1] * tx;
+    return top * (1 - tz) + bot * tz;
+  };
+  const project = (lat: number, lon: number) => {
+    const fx = Math.max(0, Math.min(1, (lon - bounds.lonMin) / (bounds.lonMax - bounds.lonMin)));
+    const fz = Math.max(0, Math.min(1, (bounds.latMax - lat) / (bounds.latMax - bounds.latMin)));
+    return {
+      x: (fx - 0.5) * WORLD_WIDTH,
+      y: elevToWorldY(bilinear(elevations, fx, fz)),
+      z: (fz - 0.5) * WORLD_DEPTH,
+    };
+  };
+  const sampleGround = (wx: number, wz: number) => {
+    const fx = Math.max(0, Math.min(1, wx / WORLD_WIDTH + 0.5));
+    const fz = Math.max(0, Math.min(1, wz / WORLD_DEPTH + 0.5));
+    return elevToWorldY(bilinear(elevations, fx, fz));
+  };
+
+  // 1. All three Río Pove bridges (Av. Río Toachi, Av. Calazacón & Calle Chigüilpe / Av. Galápagos)
+  //    must match both bank elevations without floating ramps and maintain river clearance
+  const spans = BRIDGES.map((b) => {
+    const p = project(b.lat, b.lon);
+    const isCal = b.id === 'puente_calazacon';
+    const isGal = b.id === 'puente_galapagos';
+    return computeBridgeDeckSpan({
+      id: b.id,
+      centerX: p.x,
+      centerZ: p.z,
+      yawRad: b.rotationRad,
+      deckLength: 2.72 * b.lengthScale,
+      roadHalfWidth: isGal ? 0.25 : isCal ? 0.43 : 0.36,
+      totalHalfWidth: isGal ? 0.42 : isCal ? 0.63 : 0.56,
+      sampleGroundY: sampleGround,
+      minRiverClearance: 0.56,
+      roadSurfaceOffset: 0.066,
+      approachLen: 0.85,
+    });
+  });
+
+  for (const sp of spans) {
+    const riverY = sampleGround(sp.centerX, sp.centerZ);
+    assert.ok(
+      sp.centerTopY - riverY >= 0.55,
+      `Bridge ${sp.id} clearance above river (${(sp.centerTopY - riverY).toFixed(3)}) must be >= 0.55`,
+    );
+    assert.ok(
+      Math.abs(sp.pitchRad) < 0.25,
+      `Bridge ${sp.id} grade (${((sp.pitchRad * 180) / Math.PI).toFixed(1)}°) should remain drivable`,
+    );
+
+    // Verify exact continuity across North & South expansion joints
+    const northJoint = bridgeLocalToWorld(0, -sp.halfLength, sp);
+    const southJoint = bridgeLocalToWorld(0, sp.halfLength, sp);
+    const northOutside = bridgeLocalToWorld(0, -sp.halfLength - 0.02, sp);
+    const southOutside = bridgeLocalToWorld(0, sp.halfLength + 0.02, sp);
+
+    const sN = sampleBridgeSurfaceAt(northJoint.x, northJoint.z, spans, sampleGround);
+    const sNOut = sampleBridgeSurfaceAt(northOutside.x, northOutside.z, spans, sampleGround);
+    const sS = sampleBridgeSurfaceAt(southJoint.x, southJoint.z, spans, sampleGround);
+    const sSOut = sampleBridgeSurfaceAt(southOutside.x, southOutside.z, spans, sampleGround);
+
+    assert.equal(sN.onDeck, true);
+    assert.equal(sS.onDeck, true);
+    assert.ok(Math.abs(sN.y - sNOut.y) < 0.03, `North abutment step mismatch on ${sp.id}`);
+    assert.ok(Math.abs(sS.y - sSOut.y) < 0.03, `South abutment step mismatch on ${sp.id}`);
+    assert.equal(isInsideBridgeDeckInterior(sp.centerX, sp.centerZ, spans), true);
+    assert.equal(isInsideBridgeDeckInterior(northOutside.x, northOutside.z, spans), false);
+  }
+
+  // 2. Zero non-plaza landmarks may overlap any road corridor, bridge deck, or sibling landmark
+  const roadCorridors = [
+    ...STREET_SEGMENTS.map((seg, i) => ({
+      id: `${seg.name}_${i}`,
+      halfWidth: seg.kind === 'avenida' ? 0.44 : 0.25,
+      points: seg.points.map(([lat, lon]) => {
+        const p = project(lat, lon);
+        return { x: p.x, z: p.z };
+      }),
+    })),
+    ...VEHICLE_TRAFFIC_ROUTES.map((r) => ({
+      id: `veh_${r.id}`,
+      halfWidth: 0.44,
+      points: r.points.map(([lat, lon]) => {
+        const p = project(lat, lon);
+        return { x: p.x, z: p.z };
+      }),
+    })),
+  ];
+
+  const lmEntries = ZARACAY_LANDMARKS.map((lm) => {
+    const p = project(lm.lat, lm.lon);
+    return { lm, obb: createOBB(lm.id, p.x, p.z, lm.widthM, lm.depthM, lm.yawRad) };
+  });
+
+  for (const { lm, obb } of lmEntries) {
+    if (lm.kind === 'plaza_monument') continue;
+    for (const cor of roadCorridors) {
+      assert.equal(
+        doesOBBOverlapRoadCorridor(obb, cor, 0.0),
+        false,
+        `Landmark ${lm.id} overlaps road corridor ${cor.id}`,
+      );
+    }
+  }
+
+  for (let i = 0; i < lmEntries.length; i++) {
+    if (lmEntries[i].lm.kind === 'plaza_monument') continue;
+    for (let j = i + 1; j < lmEntries.length; j++) {
+      if (lmEntries[j].lm.kind === 'plaza_monument') continue;
+      assert.equal(
+        doOBBsOverlap(lmEntries[i].obb, lmEntries[j].obb, 0.0),
+        false,
+        `Landmarks ${lmEntries[i].lm.id} and ${lmEntries[j].lm.id} overlap each other`,
+      );
+    }
+  }
+
+  // 3. Surviving dense 3D neighborhood houses must have zero overlaps with roads, bridges, river cells, landmarks, or sibling houses
+  const { buildDetailedNeighborhoodHouses } = await import('./urbanHouses');
+  const isRiverOrBank = (wx: number, wz: number) => {
+    const fx = Math.max(0, Math.min(1, wx / WORLD_WIDTH + 0.5));
+    const fz = Math.max(0, Math.min(1, wz / WORLD_DEPTH + 0.5));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.round(fz * (rows - 1))));
+    const c0 = Math.max(0, Math.min(cols - 1, Math.round(fx * (cols - 1))));
+    for (let dr = -1; dr <= 1; dr++) {
+      const rr = r0 + dr;
+      if (rr < 0 || rr >= rows) continue;
+      for (let dc = -1; dc <= 1; dc++) {
+        const cc = c0 + dc;
+        if (cc < 0 || cc >= cols) continue;
+        if (riverMask[rr * cols + cc] > 0) return true;
+      }
+    }
+    return false;
+  };
+  const reserved = [
+    ...lmEntries.map((x) => x.obb),
+    ...spans.map((sp, i) =>
+      createOBB(
+        `bridge_${i}`,
+        sp.centerX,
+        sp.centerZ,
+        sp.totalHalfWidth * 2 + 0.42,
+        sp.deckLength + sp.approachLen * 1.15,
+        sp.yawRad,
+      ),
+    ),
+  ];
+  const rawBuildings = buildDetailedNeighborhoodHouses(buildUrbanBuildingsList(REAL_BUILDINGS)).map((b) => {
+    const p = project(b.lat, b.lon);
+    const obb = createOBB('tmp', p.x, p.z, b.widthScale, b.depthScale, b.yawRad);
+    const ys = getOBBCorners(obb).map((c) => sampleGround(c.x, c.z));
+    return { ...p, ...b, slope: Math.max(...ys) - Math.min(...ys) };
+  });
+  const kept = filterBuildingsOutsideCorridors(
+    rawBuildings.filter((b) => b.slope <= 0.68),
+    roadCorridors,
+    reserved,
+    0.06,
+    isRiverOrBank,
+  );
+  assert.ok(kept.length >= 100, `Expected dense real 3D houses across Zaracay (>= 100), got ${kept.length}`);
+  assert.ok(kept.some((b) => b.roofStyle === 'gabled'), 'Expected pitched gabled roofs on residential houses');
+  assert.ok(kept.some((b) => b.roofStyle === 'terrace'), 'Expected concrete terrace roofs on houses');
+  assert.ok(kept.some((b) => b.hasWaterTank), 'Expected rooftop blue water tanks on terraced houses');
+
+  const keptObbs = kept.map((b, i) => createOBB(`k_${i}`, b.x, b.z, b.widthScale, b.depthScale, b.yawRad));
+  for (let i = 0; i < keptObbs.length; i++) {
+    for (let j = i + 1; j < keptObbs.length; j++) {
+      assert.equal(doOBBsOverlap(keptObbs[i], keptObbs[j], 0.0), false, `Houses ${i} and ${j} overlap`);
+    }
+  }
+});
+
+test('Anti-shake camera transitions and Automatic Guided Tour starting at Edificio Municipal validate cleanly', async () => {
+  const {
+    AUTO_TOUR_STOPS,
+    evaluateAutoTourPose,
+    getAutoTourCycleDuration,
+    interpolateCameraPose,
+    sanitizeCameraGoal,
+    smootherstep,
+  } = await import('./cameraTour');
+
+  // 1. Smootherstep C² endpoints & monotonicity
+  assert.equal(smootherstep(0), 0);
+  assert.equal(smootherstep(0.5), 0.5);
+  assert.equal(smootherstep(1), 1);
+  assert.ok(smootherstep(0.25) < 0.25 && smootherstep(0.75) > 0.75);
+
+  // 2. Goal sanitization enforces ground clearance and min orbit distance so OrbitControls never fights transitions
+  const sanitized = sanitizeCameraGoal([0, 0.5, 0], [0, 2.0, 0], () => 2.0, 1.25, 2.6);
+  assert.ok(sanitized.pos.y >= 3.25, `Sanitized camera Y (${sanitized.pos.y}) must clear ground + 1.25`);
+  const dist = Math.hypot(
+    sanitized.pos.x - sanitized.target.x,
+    sanitized.pos.y - sanitized.target.y,
+    sanitized.pos.z - sanitized.target.z,
+  );
+  assert.ok(dist >= 1.0, 'Sanitized camera must stay safely outside target pivot');
+
+  // 3. Deterministic preset interpolation finishes cleanly at exact goal pose
+  const mid = interpolateCameraPose(
+    { x: 0, y: 10, z: 20 },
+    { x: 0, y: 2, z: 0 },
+    { x: -10, y: 6, z: 0 },
+    { x: -13, y: 4, z: -1 },
+    0.5,
+  );
+  assert.equal(mid.done, false);
+  assert.equal(mid.pos.x, -5);
+  const end = interpolateCameraPose(
+    { x: 0, y: 10, z: 20 },
+    { x: 0, y: 2, z: 0 },
+    { x: -10, y: 6, z: 0 },
+    { x: -13, y: 4, z: -1 },
+    1.0,
+  );
+  assert.equal(end.done, true);
+  assert.deepEqual(end.pos, { x: -10, y: 6, z: 0 });
+  assert.deepEqual(end.target, { x: -13, y: 4, z: -1 });
+
+  // 4. Auto Tour starts directly at Edificio Municipal (GAD) and smoothly traverses all 6 landmarks
+  assert.equal(AUTO_TOUR_STOPS[0].id, 'municipio');
+  assert.ok(AUTO_TOUR_STOPS.length >= 5);
+  const startPose = evaluateAutoTourPose(0);
+  assert.equal(startPose.stopId, 'municipio');
+  assert.equal(startPose.isDwelling, true);
+  assert.ok(startPose.label.includes('Municipal'));
+
+  const totalCycle = getAutoTourCycleDuration();
+  assert.ok(totalCycle > 30);
+  const visitedIds = new Set<string>();
+  for (let t = 0; t < totalCycle; t += 1.5) {
+    const p = evaluateAutoTourPose(t);
+    visitedIds.add(p.stopId);
+    assert.ok(Number.isFinite(p.pos.x) && Number.isFinite(p.pos.y) && Number.isFinite(p.pos.z));
+  }
+  assert.equal(visitedIds.size, AUTO_TOUR_STOPS.length, 'Auto tour must visit every configured stop');
+});
+
+test('Hydrodynamic flood forces sweep vehicles, uproot riverbank trees, damage bridges only in surge, and ramp storms progressively', async () => {
+  const {
+    computeManningVelocityMs,
+    evaluateBridgeHydraulicDamage,
+    evaluateTreeHydraulicResponse,
+    isVehicleSweptByFlood,
+    stepProgressiveConditions,
+  } = await import('./floodPhysics');
+
+  // 1. Manning velocity increases monotonically with depth
+  assert.equal(computeManningVelocityMs(0), 0);
+  const vShallow = computeManningVelocityMs(0.4);
+  const vDeep = computeManningVelocityMs(2.2);
+  assert.ok(vDeep > vShallow * 2.2, `Expected deeper flood velocity (${vDeep}) > 2.2x shallow (${vShallow})`);
+
+  // 2. Vehicle buoyancy & drag sweep thresholds scale physically: sedan/taxi < suv < urban bus
+  assert.equal(isVehicleSweptByFlood('taxi', 0.12, 1.0).swept, false);
+  assert.equal(isVehicleSweptByFlood('taxi', 0.52, 3.6).swept, true);
+  assert.equal(isVehicleSweptByFlood('suv', 0.42, 2.5).swept, false);
+  assert.equal(isVehicleSweptByFlood('bus', 0.55, 2.5).swept, false);
+  assert.equal(isVehicleSweptByFlood('bus', 1.35, 4.1).swept, true);
+  assert.equal(isVehicleSweptByFlood('bus', 0.0, 4.1, true).swept, true);
+
+  // 3. Riverbank trees remain 100% upright in Normal conditions, bend in Mod, and uproot in extreme surge
+  const calmTree = evaluateTreeHydraulicResponse(0.02, 0.85, 1.0);
+  assert.equal(calmTree.leanRad, 0);
+  assert.equal(calmTree.uprooted, false);
+
+  const bendTree = evaluateTreeHydraulicResponse(0.65, 2.6, 1.0);
+  assert.ok(bendTree.leanRad > 0.05 && bendTree.uprooted === false);
+
+  const uprootTree = evaluateTreeHydraulicResponse(1.65, 4.1, 0.9);
+  assert.equal(uprootTree.uprooted, true);
+  assert.ok(uprootTree.leanRad > 1.0);
+
+  // 4. Bridges remain 100% intact in Normal and El Niño Moderado, fracturing/shifting only under El Niño Fuerte surge
+  const toachiNormal = evaluateBridgeHydraulicDamage('puente_toachi', 0.85);
+  const toachiMod = evaluateBridgeHydraulicDamage('puente_toachi', 2.55);
+  const toachiFuerte = evaluateBridgeHydraulicDamage('puente_toachi', 4.1);
+  assert.equal(toachiNormal.status, 'intact');
+  assert.equal(toachiNormal.damage, 0);
+  assert.equal(toachiMod.status, 'intact');
+  assert.equal(toachiMod.damage, 0);
+  assert.equal(toachiFuerte.status, 'collapsed');
+  assert.ok(toachiFuerte.downstreamShift > 1.0 && toachiFuerte.dropY > 0.35);
+
+  // 5. Progressive storm ramp moves gradually from Normal (8mm) to El Niño Fuerte (86mm) over ~4.5s without snapping
+  let cur = { ...SCENARIO_PRESETS.normal.conditions };
+  const target = SCENARIO_PRESETS.nino_fuerte.conditions;
+  const afterHalfSec = stepProgressiveConditions(cur, target, 0.1, 4.5);
+  assert.equal(afterHalfSec.settled, false);
+  assert.ok(
+    afterHalfSec.next.rain24hMm > cur.rain24hMm && afterHalfSec.next.rain24hMm < 15,
+    `Expected gradual initial precipitation onset, got ${afterHalfSec.next.rain24hMm}`,
+  );
+
+  let steps = 0;
+  let settled = false;
+  while (!settled && steps < 100) {
+    const res = stepProgressiveConditions(cur, target, 0.1, 4.5);
+    cur = res.next;
+    settled = res.settled;
+    steps++;
+  }
+  assert.equal(settled, true, 'Progressive storm ramp must converge cleanly to target scenario');
+  assert.ok(steps >= 30 && steps <= 65, `Expected ~4.5s gradual ramp (30-65 ticks at 100ms), got ${steps}`);
+  assert.equal(cur.rain24hMm, target.rain24hMm);
+  assert.equal(cur.soilSaturationPct, target.soilSaturationPct);
+});
+
 
 
 

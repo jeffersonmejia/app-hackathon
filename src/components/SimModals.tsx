@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -9,21 +9,15 @@ import {
   CloudRain,
   Download,
   Droplets,
-  ExternalLink,
   FileText,
-  HardDrive,
   Info,
-  LogOut,
   MapPin,
   Mountain,
   PhoneCall,
-  RefreshCw,
   Route,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
-  Trash2,
-  Upload,
   Waves,
   X,
 } from 'lucide-react';
@@ -36,7 +30,6 @@ import {
 } from '../sim/inamhi';
 import { FloodSimulationResult } from '../sim/hydrology';
 import { EvacuationRouteResult } from '../sim/routing';
-import { DriveFileItem } from '../services/googleDrive';
 import { ActiveModalId } from './FloatingSimHud';
 
 export interface EvacuationPlanData {
@@ -62,24 +55,10 @@ interface SimModalsProps {
   plan: EvacuationPlanData | null;
   error: string | null;
   isGenerating: boolean;
-  driveConnected: boolean;
-  driveUserName: string | null;
-  driveUserEmail: string | null;
-  driveFiles: DriveFileItem[];
-  driveLoading: boolean;
-  driveUploading: boolean;
-  driveError: string | null;
-  driveStatusMessage: string | null;
   onSelectScenario: (id: Exclude<ScenarioId, 'inamhi_vivo'>) => void;
   onSelectWeatherDay: (dayIdx: number) => void;
   onUpdateConditions: (patch: Partial<SimulationConditions>) => void;
   onGeneratePlan: () => void;
-  onSignInDrive: () => void;
-  onSignOutDrive: () => void;
-  onRefreshDriveFiles: () => void;
-  onSaveReportToDrive: () => void;
-  onDeleteDriveFile: (fileId: string) => Promise<void>;
-  onOpenDriveModal: () => void;
 }
 
 export function SimModals({
@@ -97,33 +76,13 @@ export function SimModals({
   plan,
   error,
   isGenerating,
-  driveConnected,
-  driveUserName,
-  driveUserEmail,
-  driveFiles,
-  driveLoading,
-  driveUploading,
-  driveError,
-  driveStatusMessage,
   onSelectScenario,
   onSelectWeatherDay,
   onUpdateConditions,
   onGeneratePlan,
-  onSignInDrive,
-  onSignOutDrive,
-  onRefreshDriveFiles,
-  onSaveReportToDrive,
-  onDeleteDriveFile,
-  onOpenDriveModal,
 }: SimModalsProps) {
-  const [pendingDeleteFile, setPendingDeleteFile] = useState<DriveFileItem | null>(null);
-  const [isDeletingFile, setIsDeletingFile] = useState(false);
-
   useEffect(() => {
-    if (!activeModal) {
-      setPendingDeleteFile(null);
-      return;
-    }
+    if (!activeModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -132,17 +91,6 @@ export function SimModals({
   }, [activeModal, onClose]);
 
   if (!activeModal) return null;
-
-  const handleConfirmDeleteFile = async () => {
-    if (!pendingDeleteFile) return;
-    setIsDeletingFile(true);
-    try {
-      await onDeleteDriveFile(pendingDeleteFile.id);
-      setPendingDeleteFile(null);
-    } finally {
-      setIsDeletingFile(false);
-    }
-  };
 
   const handleExportTxt = () => {
     if (!plan) return;
@@ -202,14 +150,12 @@ export function SimModals({
             <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-slate-100 text-blue-700 shrink-0">
               {activeModal === 'clima' && <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />}
               {activeModal === 'plan' && <FileText className="w-4 h-4 text-emerald-700" aria-hidden="true" />}
-              {activeModal === 'drive' && <HardDrive className="w-4 h-4 text-blue-700" aria-hidden="true" />}
               {activeModal === 'info' && <Info className="w-4 h-4 text-slate-700" aria-hidden="true" />}
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 {activeModal === 'clima' && 'Condiciones INAMHI y Parámetros Hidrológicos'}
                 {activeModal === 'plan' && 'Plan de Evacuación Personalizado'}
-                {activeModal === 'drive' && 'Google Drive - Reportes de Barrio Zaracay'}
                 {activeModal === 'info' && 'Metodología y Fuentes del Gemelo 3D'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
@@ -223,10 +169,6 @@ export function SimModals({
                     </span>
                   </>
                 )}
-                {activeModal === 'drive' &&
-                  (driveConnected
-                    ? `Conectado como ${driveUserEmail ?? driveUserName ?? 'cuenta de Google'}`
-                    : 'Guarda y consulta tus planes de evacuación en tu Google Drive')}
                 {activeModal === 'info' && 'Zona única calibrada: Barrio Zaracay y Ribera del Río Pove'}
               </p>
             </div>
@@ -532,38 +474,17 @@ export function SimModals({
                   )}
                   <button
                     type="button"
-                    onClick={driveConnected ? onSaveReportToDrive : onOpenDriveModal}
-                    disabled={driveUploading}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {driveUploading
-                        ? 'Guardando...'
-                        : driveConnected
-                          ? 'Guardar en Drive'
-                          : 'Conectar Drive'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={onGeneratePlan}
                     disabled={isGenerating}
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-lg transition-colors cursor-pointer"
                   >
                     <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
-                      {isGenerating ? 'Generando plan...' : plan ? 'Actualizar Plan' : 'Generar Plan'}
+                      {isGenerating ? 'Actualizando plan...' : plan ? 'Actualizar Plan' : 'Generar Plan'}
                     </span>
                   </button>
                 </div>
               </div>
-              {driveStatusMessage && activeModal === 'plan' && (
-                <div className="flex items-center gap-2 p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-800">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{driveStatusMessage}</span>
-                </div>
-              )}
 
               {error && (
                 <div
@@ -631,208 +552,6 @@ export function SimModals({
             </>
           )}
 
-          {activeModal === 'drive' && (
-            <div className="space-y-4">
-              {!driveConnected ? (
-                <div className="p-6 rounded-xl border border-slate-200 bg-slate-50 text-center space-y-4">
-                  <div className="mx-auto w-12 h-12 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-center">
-                    <HardDrive className="w-6 h-6 text-blue-700" aria-hidden="true" />
-                  </div>
-                  <div className="space-y-1.5 max-w-md mx-auto">
-                    <h3 className="font-display text-sm font-bold text-slate-900">
-                      Conecta tu cuenta de Google Drive
-                    </h3>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Guarda los reportes de simulación hidrológica y planes de evacuación del Barrio
-                      Zaracay directamente en tu Google Drive y gestiona tus documentos guardados.
-                    </p>
-                  </div>
-
-                  {/* Official Google-styled Sign in with Google button */}
-                  <div className="flex justify-center pt-1">
-                    <button
-                      type="button"
-                      onClick={onSignInDrive}
-                      disabled={driveLoading}
-                      className="inline-flex items-center gap-3 px-5 py-2.5 bg-white hover:bg-slate-50 active:bg-slate-100 text-[#1f1f1f] text-sm font-medium rounded-full border border-[#747775] shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                          fill="#4285F4"
-                          d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-                        />
-                      </svg>
-                      <span>{driveLoading ? 'Conectando...' : 'Sign in with Google'}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                    <div className="text-xs">
-                      <div className="font-semibold text-slate-900">
-                        {driveUserName ?? 'Cuenta de Google conectada'}
-                      </div>
-                      {driveUserEmail && <div className="text-slate-500">{driveUserEmail}</div>}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={onSaveReportToDrive}
-                        disabled={driveUploading}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>
-                          {driveUploading ? 'Subiendo...' : 'Guardar reporte actual en Drive'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onRefreshDriveFiles}
-                        disabled={driveLoading}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Actualizar</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onSignOutDrive}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Salir</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Explicit confirmation box before deleting a Drive file */}
-                  {pendingDeleteFile && (
-                    <div
-                      role="alertdialog"
-                      aria-label="Confirmar eliminación de archivo"
-                      className="p-4 rounded-xl border border-rose-200 bg-rose-50 space-y-3"
-                    >
-                      <div className="flex items-start gap-2.5 text-xs text-rose-900">
-                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
-                        <div>
-                          <div className="font-semibold">Confirmar eliminación en Google Drive</div>
-                          <p className="mt-0.5 text-rose-800">
-                            ¿Eliminar definitivamente <strong>{pendingDeleteFile.name}</strong> de tu
-                            Google Drive? Esta acción no se puede deshacer.
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setPendingDeleteFile(null)}
-                          disabled={isDeletingFile}
-                          className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleConfirmDeleteFile}
-                          disabled={isDeletingFile}
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:bg-rose-400 rounded-lg cursor-pointer"
-                        >
-                          {isDeletingFile ? 'Eliminando...' : 'Eliminar definitivamente'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-slate-700">
-                      Archivos recientes en Google Drive ({driveFiles.length})
-                    </div>
-                    {driveLoading ? (
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
-                        Consultando archivos de Google Drive...
-                      </div>
-                    ) : driveFiles.length === 0 ? (
-                      <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
-                        Aún no hay archivos recientes. Usa «Guardar reporte actual en Drive» para
-                        respaldar el plan de evacuación de Barrio Zaracay.
-                      </div>
-                    ) : (
-                      <ul className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                        {driveFiles.map((file) => (
-                          <li
-                            key={file.id}
-                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs hover:bg-slate-50"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-medium text-slate-900 truncate">{file.name}</div>
-                              {file.modifiedTime && (
-                                <div className="text-[11px] text-slate-500">
-                                  Actualizado: {new Date(file.modifiedTime).toLocaleString('es-EC')}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {file.webViewLink && (
-                                <a
-                                  href={file.webViewLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`Abrir ${file.name} en Google Drive`}
-                                  className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                                </a>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setPendingDeleteFile(file)}
-                                aria-label={`Eliminar ${file.name}`}
-                                className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {driveStatusMessage && (
-                <div className="flex items-center gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-xs text-emerald-800">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{driveStatusMessage}</span>
-                </div>
-              )}
-
-              {driveError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-800 break-words"
-                >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{driveError}</span>
-                </div>
-              )}
-            </div>
-          )}
-
           {activeModal === 'info' && (
             <div className="space-y-4 text-xs text-slate-600 leading-relaxed">
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
@@ -844,21 +563,22 @@ export function SimModals({
                   Ortofoto Esri World Imagery (Zoom 18) sobre elevaciones Copernicus DEM GLO-30 en
                   el corredor único del Barrio Zaracay (-0.2582° a -0.2513°, -79.1702° a -79.1606°),
                   con Edificio Municipal de Santo Domingo, Iglesia Matriz, Banco Pichincha, Parque y
-                  Monumento a Joaquín Zaracay, Av. Quito, U.E. Marista Pío XII, nombres de calles
-                  sobre el asfalto, semáforos sincronizados y puentes reales sobre el Río Pove.
+                  Monumento a Joaquín Zaracay, Av. Quito, U.E. Marista Pío XII, buses urbanos
+                  Ejecutrans, nombres de calles sobre el asfalto, semáforos sincronizados y puentes
+                  reales sobre el Río Pove.
                 </p>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
                 <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Waves className="w-4 h-4 text-sky-700" aria-hidden="true" />
-                  <span>Hidrología, Atmósfera y Respaldo en Drive</span>
+                  <span>Hidrología, Atmósfera y Plan de Evacuación</span>
                 </h3>
                 <p>
                   Propagación conectada desde el cauce del Río Pove modulada por lluvia 24h,
                   saturación del suelo, palizada en ductos y estribaciones. El cielo, sol, nubes
                   volumétricas, lluvia 3D, reflejos en asfalto mojado y el sonido ambiental responden
-                  en tiempo real. Además puedes guardar tus planes en Google Drive.
+                  en tiempo real, y el plan de evacuación se visualiza directamente en pantalla.
                 </p>
               </div>
 

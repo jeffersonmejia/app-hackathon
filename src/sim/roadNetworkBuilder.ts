@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { StreetSegment } from '../data/santoDomingoData';
 import { ZaracayTextureBundle, createStreetNameDecalTexture } from './proceduralTextures';
+import { BridgeDeckSpan, isInsideBridgeDeckInterior, sampleBridgeSurfaceAt } from './bridgeMath';
 
 export interface WorldPointXZ {
   x: number;
@@ -27,6 +28,7 @@ export function buildTerrainRibbonData(
   yOffset: number,
   maxStep = 0.3,
   uvRepeatPerUnit = 0.65,
+  skipPointPredicate?: (x: number, z: number) => boolean,
 ): RibbonData {
   if (polyline.length < 2 || halfWidth <= 0) {
     return {
@@ -119,8 +121,16 @@ export function buildTerrainRibbonData(
     uvs[uvBase + 5] = vCoord;
   }
 
-  let idxOff = 0;
+  const idxList: number[] = [];
   for (let i = 0; i < n - 1; i++) {
+    if (skipPointPredicate) {
+      const aPt = dense[i];
+      const bPt = dense[i + 1];
+      const midX = (aPt.x + bPt.x) * 0.5;
+      const midZ = (aPt.z + bPt.z) * 0.5;
+      if (skipPointPredicate(midX, midZ)) continue;
+    }
+
     const a0 = i * 3;
     const a1 = a0 + 1;
     const a2 = a0 + 2;
@@ -129,25 +139,155 @@ export function buildTerrainRibbonData(
     const b2 = b0 + 2;
 
     // Left strip (counter-clockwise upward-facing +Y normal)
-    indices[idxOff++] = a0;
-    indices[idxOff++] = a1;
-    indices[idxOff++] = b0;
-
-    indices[idxOff++] = a1;
-    indices[idxOff++] = b1;
-    indices[idxOff++] = b0;
-
+    idxList.push(a0, a1, b0, a1, b1, b0);
     // Right strip (counter-clockwise upward-facing +Y normal)
-    indices[idxOff++] = a1;
-    indices[idxOff++] = a2;
-    indices[idxOff++] = b1;
-
-    indices[idxOff++] = a2;
-    indices[idxOff++] = b2;
-    indices[idxOff++] = b1;
+    idxList.push(a1, a2, b1, a2, b2, b1);
   }
 
-  return { positions, uvs, indices, vertexCount, totalLength: accumDist };
+  return { positions, uvs, indices: new Uint32Array(idxList), vertexCount, totalLength: accumDist };
+}
+
+/**
+ * Builds ONLY the left & right outer concrete sidewalk/curb strips outside the asphalt roadway
+ * ([-walkHalfWidth, -roadHalfWidth] and [+roadHalfWidth, +walkHalfWidth]) so sidewalk triangles
+ * NEVER cross or bleed above dark asphalt on steep hillside cross-slopes.
+ */
+export function buildSidewalkCurbStripsData(
+  polyline: readonly WorldPointXZ[],
+  roadHalfWidth: number,
+  walkHalfWidth: number,
+  sampleY: (x: number, z: number) => number,
+  roadYOffset = 0.056,
+  walkYOffset = 0.044,
+  maxStep = 0.22,
+  uvRepeatPerUnit = 1.35,
+  skipPointPredicate?: (x: number, z: number) => boolean,
+): RibbonData {
+  if (polyline.length < 2 || walkHalfWidth <= roadHalfWidth) {
+    return {
+      positions: new Float32Array(0),
+      uvs: new Float32Array(0),
+      indices: new Uint32Array(0),
+      vertexCount: 0,
+      totalLength: 0,
+    };
+  }
+
+  const dense: WorldPointXZ[] = [polyline[0]];
+  for (let i = 0; i < polyline.length - 1; i++) {
+    const a = polyline[i];
+    const b = polyline[i + 1];
+    const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+    if (segLen < 1e-5) continue;
+    const steps = Math.max(1, Math.ceil(segLen / maxStep));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      dense.push({
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+      });
+    }
+  }
+
+  const n = dense.length;
+  // 4 vertices per cross-section: 0 = left outer, 1 = left inner (under road edge), 2 = right inner, 3 = right outer
+  const vertexCount = n * 4;
+  const positions = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+
+  let accumDist = 0;
+  for (let i = 0; i < n; i++) {
+    const cur = dense[i];
+    if (i > 0) {
+      accumDist += Math.hypot(cur.x - dense[i - 1].x, cur.z - dense[i - 1].z);
+    }
+
+    const prev = dense[Math.max(0, i - 1)];
+    const next = dense[Math.min(n - 1, i + 1)];
+    let tx = next.x - prev.x;
+    let tz = next.z - prev.z;
+    const tLen = Math.hypot(tx, tz) || 1;
+    tx /= tLen;
+    tz /= tLen;
+    const nx = -tz;
+    const nz = tx;
+
+    const rLx = cur.x - nx * roadHalfWidth;
+    const rLz = cur.z - nz * roadHalfWidth;
+    const rRx = cur.x + nx * roadHalfWidth;
+    const rRz = cur.z + nz * roadHalfWidth;
+
+    const wLx = cur.x - nx * walkHalfWidth;
+    const wLz = cur.z - nz * walkHalfWidth;
+    const wRx = cur.x + nx * walkHalfWidth;
+    const wRz = cur.z + nz * walkHalfWidth;
+
+    const cy = sampleY(cur.x, cur.z);
+    const rLy = sampleY(rLx, rLz);
+    const rRy = sampleY(rRx, rRz);
+    const roadBaseY = Math.max(cy, (rLy + rRy) * 0.5);
+    const roadLeftTopY = Math.max(rLy, roadBaseY - 0.03) + roadYOffset;
+    const roadRightTopY = Math.max(rRy, roadBaseY - 0.03) + roadYOffset;
+
+    const wLy = sampleY(wLx, wLz);
+    const wRy = sampleY(wRx, wRz);
+    const leftOuterY = Math.min(Math.max(wLy + walkYOffset, roadLeftTopY - 0.012), roadLeftTopY + 0.024);
+    const rightOuterY = Math.min(Math.max(wRy + walkYOffset, roadRightTopY - 0.012), roadRightTopY + 0.024);
+
+    // Tuck inner edge 0.012 below road edge so curb meets asphalt cleanly without z-fighting
+    const inLx = cur.x - nx * Math.max(0.05, roadHalfWidth - 0.008);
+    const inLz = cur.z - nz * Math.max(0.05, roadHalfWidth - 0.008);
+    const inRx = cur.x + nx * Math.max(0.05, roadHalfWidth - 0.008);
+    const inRz = cur.z + nz * Math.max(0.05, roadHalfWidth - 0.008);
+
+    const pBase = i * 4 * 3;
+    positions[pBase] = wLx;
+    positions[pBase + 1] = leftOuterY;
+    positions[pBase + 2] = wLz;
+
+    positions[pBase + 3] = inLx;
+    positions[pBase + 4] = roadLeftTopY - 0.008;
+    positions[pBase + 5] = inLz;
+
+    positions[pBase + 6] = inRx;
+    positions[pBase + 7] = roadRightTopY - 0.008;
+    positions[pBase + 8] = inRz;
+
+    positions[pBase + 9] = wRx;
+    positions[pBase + 10] = rightOuterY;
+    positions[pBase + 11] = wRz;
+
+    const uvBase = i * 4 * 2;
+    const vCoord = accumDist * uvRepeatPerUnit;
+    uvs[uvBase] = 0;
+    uvs[uvBase + 1] = vCoord;
+    uvs[uvBase + 2] = 0.22;
+    uvs[uvBase + 3] = vCoord;
+    uvs[uvBase + 4] = 0.78;
+    uvs[uvBase + 5] = vCoord;
+    uvs[uvBase + 6] = 1;
+    uvs[uvBase + 7] = vCoord;
+  }
+
+  const idxList: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    if (skipPointPredicate) {
+      const aPt = dense[i];
+      const bPt = dense[i + 1];
+      const midX = (aPt.x + bPt.x) * 0.5;
+      const midZ = (aPt.z + bPt.z) * 0.5;
+      if (skipPointPredicate(midX, midZ)) continue;
+    }
+
+    const a0 = i * 4;
+    const b0 = (i + 1) * 4;
+    // Left curb strip (0 -> 1)
+    idxList.push(a0, a0 + 1, b0, a0 + 1, b0 + 1, b0);
+    // Right curb strip (2 -> 3)
+    idxList.push(a0 + 2, a0 + 3, b0 + 2, a0 + 3, b0 + 3, b0 + 2);
+  }
+
+  return { positions, uvs, indices: new Uint32Array(idxList), vertexCount, totalLength: accumDist };
 }
 
 function createBufferGeometryFromRibbon(data: RibbonData): THREE.BufferGeometry {
@@ -169,9 +309,6 @@ const CROSSWALK_NODES: Array<{ lat: number; lon: number; yawRad: number; width: 
   // Av. Quito x Av. Río Toachi & Av. 29 de Mayo
   { lat: -0.25358, lon: -79.16602, yawRad: 0.68, width: 0.76 },
   { lat: -0.25488, lon: -79.16775, yawRad: 0.42, width: 0.72 },
-  // Av. Río Toachi bridge approaches
-  { lat: -0.25465, lon: -79.16552, yawRad: 0.24, width: 0.74 },
-  { lat: -0.25620, lon: -79.16495, yawRad: 0.24, width: 0.72 },
   // Redondel Pío XII & Calle Luis Alberto Valencia
   { lat: -0.25742, lon: -79.16472, yawRad: 0.08, width: 0.66 },
   { lat: -0.25638, lon: -79.16465, yawRad: 0.14, width: 0.60 },
@@ -209,11 +346,11 @@ export function buildDetailedRoadNetworkGroup(opts: {
   streets: readonly StreetSegment[];
   projectLatLon: (lat: number, lon: number) => WorldPointXZ;
   sampleGroundY: (x: number, z: number) => number;
-  sampleBridgeSurfaceY: (x: number, z: number) => number;
+  bridgeSpans: readonly BridgeDeckSpan[];
   textures: ZaracayTextureBundle;
   maxAnisotropy?: number;
 }): RoadNetworkBuildResult {
-  const { streets, projectLatLon, sampleGroundY, sampleBridgeSurfaceY, textures, maxAnisotropy = 4 } = opts;
+  const { streets, projectLatLon, sampleGroundY, bridgeSpans, textures, maxAnisotropy = 4 } = opts;
   const group = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -276,22 +413,36 @@ export function buildDetailedRoadNetworkGroup(opts: {
   for (const seg of streets) {
     const worldPts = seg.points.map(([lat, lon]) => projectLatLon(lat, lon));
     const isAvenida = seg.kind === 'avenida';
-    const isBridgeRoad = seg.id === 'av_rio_toachi' || seg.id === 'av_calazacon';
+    const isBridgeRoad =
+      seg.id === 'av_rio_toachi' || seg.id === 'av_calazacon' || seg.id === 'calle_chiguilpe';
     const roadHalfW = isAvenida ? 0.34 : 0.22;
     const walkHalfW = roadHalfW + (isAvenida ? 0.12 : 0.08);
 
-    // Bridge roads ramp cleanly up to bridge abutments and tuck underneath the solid bridge deck
+    // Bridge approach streets smoothly blend to the exact bridge expansion-joint height
+    // and omit redundant road ribbon geometry strictly inside the 3D bridge deck span.
     const surfaceSampler = isBridgeRoad
       ? (x: number, z: number) => {
-          const gy = sampleGroundY(x, z);
-          const by = sampleBridgeSurfaceY(x, z);
-          return by > gy + 0.08 ? by - 0.24 : gy;
+          const sample = sampleBridgeSurfaceAt(x, z, bridgeSpans, sampleGroundY, 0.064);
+          return sample.onDeck || sample.inApproach ? sample.y - 0.064 : sampleGroundY(x, z);
         }
       : sampleGroundY;
+    const skipBridgeDeck = isBridgeRoad
+      ? (x: number, z: number) => isInsideBridgeDeckInterior(x, z, bridgeSpans, 0.05)
+      : undefined;
 
-    // 1. Concrete sidewalk ribbon underneath road (forms raised concrete curbs on both sides)
-    const walkData = buildTerrainRibbonData(worldPts, walkHalfW, surfaceSampler, 0.036, 0.3, 1.35);
-    if (walkData.vertexCount > 0) {
+    // 1. Concrete outer sidewalk & curb strips flanking the roadway (zero triangles cross the asphalt)
+    const walkData = buildSidewalkCurbStripsData(
+      worldPts,
+      roadHalfW,
+      walkHalfW,
+      surfaceSampler,
+      0.056,
+      0.044,
+      0.22,
+      1.35,
+      skipBridgeDeck,
+    );
+    if (walkData.vertexCount > 0 && walkData.indices.length > 0) {
       const walkGeo = createBufferGeometryFromRibbon(walkData);
       geometries.push(walkGeo);
       const walkMesh = new THREE.Mesh(walkGeo, sidewalkMat);
@@ -305,10 +456,11 @@ export function buildDetailedRoadNetworkGroup(opts: {
       roadHalfW,
       surfaceSampler,
       0.056,
-      0.3,
+      0.22,
       isAvenida ? 0.52 : 0.65,
+      skipBridgeDeck,
     );
-    if (roadData.vertexCount > 0) {
+    if (roadData.vertexCount > 0 && roadData.indices.length > 0) {
       const roadGeo = createBufferGeometryFromRibbon(roadData);
       geometries.push(roadGeo);
       const roadMesh = new THREE.Mesh(roadGeo, isAvenida ? avenidaMat : calleMat);
@@ -338,9 +490,9 @@ export function buildDetailedRoadNetworkGroup(opts: {
           const lx = a.x + (b.x - a.x) * t + nx * side * (roadHalfW + 0.13);
           const lz = a.z + (b.z - a.z) * t + nz * side * (roadHalfW + 0.13);
           const gy = sampleGroundY(lx, lz);
-          const by = isBridgeRoad ? sampleBridgeSurfaceY(lx, lz) : gy;
-          // Skip streetlamp placement directly inside bridge spans (bridges have their own lamps)
-          if (Math.abs(by - gy) < 0.12) {
+          const bridgeInfo = isBridgeRoad ? sampleBridgeSurfaceAt(lx, lz, bridgeSpans, sampleGroundY) : null;
+          // Skip streetlamp placement directly inside bridge spans & approaches (bridges have their own lamps)
+          if (!bridgeInfo || (!bridgeInfo.onDeck && !bridgeInfo.inApproach)) {
             lampAnchors.push({ x: lx, y: gy + 0.03, z: lz, yaw: side > 0 ? yaw + Math.PI : yaw });
           }
           d += lampSpacing;
@@ -393,9 +545,9 @@ export function buildDetailedRoadNetworkGroup(opts: {
       const mx = a.x + (b.x - a.x) * t;
       const mz = a.z + (b.z - a.z) * t;
       const gy = sampleGroundY(mx, mz);
-      const by = isBridgeRoad ? sampleBridgeSurfaceY(mx, mz) : gy;
-      // Skip placing road paint right over elevated bridge decks
-      if (Math.abs(by - gy) > 0.14) continue;
+      const bridgeInfo = isBridgeRoad ? sampleBridgeSurfaceAt(mx, mz, bridgeSpans, sampleGroundY) : null;
+      // Skip placing road paint right over elevated bridge decks or immediate bridge approaches
+      if (bridgeInfo && (bridgeInfo.onDeck || bridgeInfo.inApproach)) continue;
 
       let dirX = (b.x - a.x) / segLen;
       let dirZ = (b.z - a.z) / segLen;

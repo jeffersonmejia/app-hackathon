@@ -1,7 +1,9 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -11,15 +13,17 @@ import {
   Droplets,
   Eye,
   FileText,
-  HardDrive,
   Info,
   Landmark,
   MapPin,
+  Menu,
   Navigation,
+  Play,
   RotateCcw,
   Route,
   ShieldCheck,
   SlidersHorizontal,
+  Square,
   Sun,
   Volume2,
   VolumeX,
@@ -36,7 +40,7 @@ import { FloodSimulationResult } from '../sim/hydrology';
 import { EvacuationRouteResult } from '../sim/routing';
 import { CameraPresetId } from './TerrainViewport3D';
 
-export type ActiveModalId = 'clima' | 'plan' | 'drive' | 'info' | null;
+export type ActiveModalId = 'clima' | 'plan' | 'info' | null;
 
 const CAMERA_OPTIONS: { id: CameraPresetId; label: string; Icon: typeof Eye }[] = [
   { id: 'panoramica', label: 'Panorámica', Icon: Eye },
@@ -48,6 +52,7 @@ const CAMERA_OPTIONS: { id: CameraPresetId; label: string; Icon: typeof Eye }[] 
 
 interface FloatingSimHudProps {
   conditions: SimulationConditions;
+  targetScenarioId: ScenarioId;
   hydrology: HydrologySummary;
   flood: FloodSimulationResult;
   weatherDays: (WeatherDayForecast & { inamhi: HydrologySummary['inamhi'] })[];
@@ -56,13 +61,15 @@ interface FloatingSimHudProps {
   selectedPoint: { row: number; col: number; label: string };
   route: EvacuationRouteResult;
   cameraPreset: CameraPresetId;
+  autoTourActive: boolean;
+  tourStopInfo: { label: string; subtitle: string } | null;
   dockExpanded: boolean;
   soundEnabled: boolean;
-  driveConnected: boolean;
   hasPlan: boolean;
   isGenerating: boolean;
   onToggleDock: () => void;
   onToggleSound: () => void;
+  onToggleAutoTour: () => void;
   onSelectCameraPreset: (preset: CameraPresetId) => void;
   onSelectScenario: (id: Exclude<ScenarioId, 'inamhi_vivo'>) => void;
   onSelectWeatherDay: (dayIdx: number) => void;
@@ -74,6 +81,7 @@ interface FloatingSimHudProps {
 
 export function FloatingSimHud({
   conditions,
+  targetScenarioId,
   hydrology,
   flood,
   weatherDays,
@@ -82,13 +90,15 @@ export function FloatingSimHud({
   selectedPoint,
   route,
   cameraPreset,
+  autoTourActive,
+  tourStopInfo,
   dockExpanded,
   soundEnabled,
-  driveConnected,
   hasPlan,
   isGenerating,
   onToggleDock,
   onToggleSound,
+  onToggleAutoTour,
   onSelectCameraPreset,
   onSelectScenario,
   onSelectWeatherDay,
@@ -97,135 +107,261 @@ export function FloatingSimHud({
   onOpenModal,
   onGenerateAndOpenPlan,
 }: FloatingSimHudProps) {
+  const displayRainMm = Math.round(conditions.rain24hMm);
   const isRaining = conditions.rain24hMm > 10;
+  const [openMenu, setOpenMenu] = useState<'vistas' | 'menu' | null>(null);
+  const topRightRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (topRightRef.current && !topRightRef.current.contains(ev.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenu]);
+
+  const activeCamera =
+    CAMERA_OPTIONS.find((opt) => opt.id === cameraPreset) ?? CAMERA_OPTIONS[0];
+  const ActiveCameraIcon = activeCamera.Icon;
 
   return (
     <>
-      {/* Top Floating Bar inside 3D Simulator (zero backdrop-blur over WebGL) */}
-      <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-3 px-3.5 py-2 bg-white/95 border border-slate-200 rounded-xl shadow-md">
-          <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-slate-900 text-white shrink-0">
-            <Waves className="w-4 h-4 text-sky-300" aria-hidden="true" />
+      {/* Minimal Top Floating Bar (zero backdrop-blur over WebGL, maximized 3D view) */}
+      <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2">
+        {/* Compact single-row location & live river status pill */}
+        <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 bg-white/95 border border-slate-200 rounded-xl shadow-sm">
+          <div className="flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white shrink-0">
+            <Waves className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
           </div>
-          <div>
-            <h1 className="font-display text-sm font-bold text-slate-900 leading-tight flex items-center gap-1.5">
-              <span>Barrio Zaracay</span>
-              <span className="text-slate-300 font-normal">|</span>
-              <span className="text-blue-700">Río Pove</span>
-            </h1>
-            <div className="flex items-center gap-2.5 text-[11px] text-slate-600 font-mono-tabular mt-0.5">
-              <span className="inline-flex items-center gap-1 font-sans font-semibold text-slate-800">
-                {isRaining ? (
-                  <CloudRain className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-                ) : (
-                  <Sun className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
-                )}
-                {conditions.rain24hMm} mm
-              </span>
-              <span className="inline-flex items-center gap-1 text-slate-700">
-                <Droplets className="w-3 h-3 text-blue-600" aria-hidden="true" />
-                +{hydrology.riverRiseM.toFixed(2)} m
-              </span>
-              <span className="hidden sm:inline-flex items-center gap-1 font-sans font-medium text-slate-700">
-                <AlertTriangle className="w-3 h-3 text-amber-600" aria-hidden="true" />
-                {hydrology.inamhi.label}
-              </span>
-            </div>
+          <h1 className="font-display text-xs sm:text-sm font-bold text-slate-900 leading-none flex items-center gap-1.5 whitespace-nowrap">
+            <span>Barrio Zaracay</span>
+            <span className="text-slate-300 font-normal">|</span>
+            <span className="text-blue-700">Río Pove</span>
+          </h1>
+          <span className="hidden sm:block h-3.5 w-px bg-slate-200" aria-hidden="true" />
+          <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono-tabular text-slate-700 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 font-sans font-semibold text-slate-800">
+              {isRaining ? (
+                <CloudRain className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+              )}
+              {displayRainMm} mm
+            </span>
+            <span className="inline-flex items-center gap-1 text-blue-700 font-semibold">
+              <Droplets className="w-3 h-3" aria-hidden="true" />
+              +{hydrology.riverRiseM.toFixed(2)} m
+            </span>
           </div>
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          {/* Camera presets */}
+        {/* Floating Auto-Tour Landmark Caption (only visible while guided tour is running) */}
+        {autoTourActive && tourStopInfo && (
           <div
-            className="hidden md:inline-flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-xl shadow-md"
-            role="group"
-            aria-label="Vistas de cámara 3D"
+            data-testid="tour-caption"
+            className="hidden md:flex pointer-events-auto items-center gap-2 px-3 py-1.5 bg-slate-900/95 text-white border border-slate-700 rounded-xl shadow-md"
           >
-            {CAMERA_OPTIONS.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onSelectCameraPreset(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                  cameraPreset === id
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            ))}
+            <Navigation className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+            <div className="leading-tight">
+              <p className="text-xs font-semibold text-white whitespace-nowrap">
+                {tourStopInfo.label}
+              </p>
+              <p className="text-[10px] text-slate-300 whitespace-nowrap max-w-[260px] truncate">
+                {tourStopInfo.subtitle}
+              </p>
+            </div>
           </div>
+        )}
 
-          {/* Sound + Modal Triggers */}
-          <div className="inline-flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-xl shadow-md">
+        {/* Clean top-right cluster: Auto Tour + Vistas dropdown + Sonido + Menú */}
+        <div ref={topRightRef} className="pointer-events-auto relative flex items-center">
+          <div className="inline-flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-xl shadow-sm">
+            {/* Automatic Guided Tour toggle starting at Edificio Municipal */}
+            <button
+              type="button"
+              onClick={() => {
+                onToggleAutoTour();
+                setOpenMenu(null);
+              }}
+              aria-pressed={autoTourActive}
+              aria-label={autoTourActive ? 'Detener recorrido automático' : 'Iniciar recorrido automático'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                autoTourActive
+                  ? 'bg-blue-700 text-white hover:bg-blue-800'
+                  : 'text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              {autoTourActive ? (
+                <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+              ) : (
+                <Play className="w-3 h-3 fill-current text-blue-700" aria-hidden="true" />
+              )}
+              <span>{autoTourActive ? 'Pausar' : 'Tour'}</span>
+            </button>
+
+            <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+
+            {/* Vistas dropdown trigger */}
+            <button
+              type="button"
+              onClick={() => setOpenMenu((cur) => (cur === 'vistas' ? null : 'vistas'))}
+              aria-expanded={openMenu === 'vistas'}
+              aria-haspopup="menu"
+              aria-label="Vistas de cámara"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                openMenu === 'vistas'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              <ActiveCameraIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{activeCamera.label}</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+            </button>
+
+            <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
+
+            {/* Sound icon toggle */}
             <button
               type="button"
               onClick={onToggleSound}
               aria-pressed={soundEnabled}
               aria-label={soundEnabled ? 'Silenciar sonido ambiental' : 'Activar sonido ambiental'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              title={soundEnabled ? 'Silenciar sonido ambiental' : 'Activar sonido ambiental'}
+              className={`inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer ${
                 soundEnabled
                   ? 'bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
               }`}
             >
               {soundEnabled ? (
-                <Volume2 className="w-3.5 h-3.5 text-sky-700" aria-hidden="true" />
+                <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
               ) : (
-                <VolumeX className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <VolumeX className="w-4 h-4" aria-hidden="true" />
               )}
-              <span className="hidden sm:inline">Sonido</span>
             </button>
 
+            {/* Menú dropdown trigger */}
             <button
               type="button"
-              onClick={() => onOpenModal('clima')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
-              <span>Clima</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenModal('plan')}
+              onClick={() => setOpenMenu((cur) => (cur === 'menu' ? null : 'menu'))}
+              aria-expanded={openMenu === 'menu'}
+              aria-haspopup="menu"
+              aria-label="Abrir menú"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                hasPlan
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                openMenu === 'menu'
+                  ? 'bg-slate-900 text-white'
                   : 'text-slate-800 hover:bg-slate-100'
               }`}
             >
-              <FileText className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-              <span>{hasPlan ? 'Ver Plan' : 'Plan'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenModal('drive')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                driveConnected
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                  : 'text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <HardDrive
-                className={`w-3.5 h-3.5 ${driveConnected ? 'text-emerald-700' : 'text-blue-700'}`}
-                aria-hidden="true"
-              />
-              <span>Drive</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenModal('info')}
-              aria-label="Metodología y fuentes"
-              className="inline-flex items-center justify-center p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-            >
-              <Info className="w-4 h-4" aria-hidden="true" />
+              <Menu className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Menú</span>
             </button>
           </div>
+
+          {/* Vistas Popover */}
+          {openMenu === 'vistas' && (
+            <div
+              role="menu"
+              aria-label="Vistas de cámara 3D"
+              className="absolute right-0 top-full mt-1.5 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-40"
+            >
+              {CAMERA_OPTIONS.map(({ id, label, Icon }) => {
+                const isActive = cameraPreset === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSelectCameraPreset(id);
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white font-semibold'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{label}</span>
+                    </span>
+                    {isActive && <Check className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Herramientas / Menú Popover */}
+          {openMenu === 'menu' && (
+            <div
+              role="menu"
+              aria-label="Herramientas del simulador"
+              className="absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-40 space-y-0.5"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onOpenModal('clima');
+                  setOpenMenu(null);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Clima y parámetros</span>
+                </span>
+                <span className="text-[10px] font-medium text-slate-500">
+                  {hydrology.inamhi.label}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onGenerateAndOpenPlan();
+                  setOpenMenu(null);
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <FileText className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                  <span>{hasPlan ? 'Ver Plan de evacuación' : 'Plan de evacuación'}</span>
+                </span>
+              </button>
+
+              <div className="my-1 border-t border-slate-100" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onOpenModal('info');
+                  setOpenMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <span>Metodología y fuentes</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -262,7 +398,7 @@ export function FloatingSimHud({
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 {(['normal', 'nino_moderado', 'nino_fuerte'] as const).map((id) => {
-                  const active = conditions.scenarioId === id;
+                  const active = targetScenarioId === id;
                   const Icon =
                     id === 'normal'
                       ? Sun
@@ -337,7 +473,7 @@ export function FloatingSimHud({
                   min={0}
                   max={120}
                   step={1}
-                  value={conditions.rain24hMm}
+                  value={displayRainMm}
                   onChange={(e) =>
                     onUpdateConditions({
                       scenarioId: 'inamhi_vivo',
@@ -347,28 +483,9 @@ export function FloatingSimHud({
                   className="w-full accent-blue-700 cursor-pointer"
                 />
                 <span className="text-xs font-mono-tabular font-semibold text-slate-900 w-12 text-right">
-                  {conditions.rain24hMm}mm
+                  {displayRainMm}mm
                 </span>
               </div>
-            </div>
-
-            {/* Mobile camera presets row */}
-            <div className="flex md:hidden items-center gap-1 overflow-x-auto pb-0.5">
-              {CAMERA_OPTIONS.map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onSelectCameraPreset(id)}
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border whitespace-nowrap cursor-pointer ${
-                    cameraPreset === id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3 h-3" aria-hidden="true" />
-                  <span>{label}</span>
-                </button>
-              ))}
             </div>
 
             {/* Row 2: Selected Point Telemetry + Legend + Primary Plan CTA */}

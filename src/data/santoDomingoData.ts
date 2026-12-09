@@ -171,16 +171,24 @@ export const BRIDGES: BridgePoint[] = [
     name: 'Puente Av. Río Toachi',
     lat: -0.25532,
     lon: -79.16522,
-    rotationRad: 0.24,
-    lengthScale: 1.0,
+    rotationRad: 0.34,
+    lengthScale: 1.18,
   },
   {
     id: 'puente_calazacon',
     name: 'Puente Av. Abraham Calazacón',
     lat: -0.25360,
-    lon: -79.16112,
-    rotationRad: 0.08,
-    lengthScale: 0.95,
+    lon: -79.16115,
+    rotationRad: 0.085,
+    lengthScale: 1.12,
+  },
+  {
+    id: 'puente_galapagos',
+    name: 'Puente Av. Galápagos / Calle Chigüilpe',
+    lat: -0.25608,
+    lon: -79.16756,
+    rotationRad: 0.22,
+    lengthScale: 0.78,
   },
 ];
 
@@ -204,7 +212,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     points: [
       [-0.25135, -79.16842],
       [-0.25405, -79.16838],
-      [-0.25655, -79.16825],
+      [-0.25535, -79.16834],
     ],
   },
   {
@@ -213,7 +221,9 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     kind: 'avenida',
     points: [
       [-0.25135, -79.16145],
+      [-0.252888, -79.161211],
       [-0.25360, -79.16115],
+      [-0.254312, -79.161089],
       [-0.25620, -79.16105],
       [-0.25815, -79.16092],
     ],
@@ -225,7 +235,9 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     points: [
       [-0.25245, -79.16735],
       [-0.25365, -79.16602],
+      [-0.254647, -79.165458],
       [-0.25532, -79.16522],
+      [-0.255993, -79.164982],
       [-0.25725, -79.16472],
       [-0.25815, -79.16462],
     ],
@@ -244,9 +256,9 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     name: 'Av. Galápagos, Ribera Zaracay',
     kind: 'calle',
     points: [
-      [-0.25615, -79.16860],
-      [-0.25575, -79.16690],
-      [-0.25485, -79.16575],
+      [-0.25558, -79.16768],
+      [-0.25528, -79.16670],
+      [-0.25482, -79.16565],
     ],
   },
   {
@@ -276,7 +288,9 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     kind: 'calle',
     points: [
       [-0.25485, -79.16805],
-      [-0.25635, -79.16745],
+      [-0.25558, -79.16768],
+      [-0.25608, -79.16756],
+      [-0.25655, -79.16745],
       [-0.25812, -79.16762],
     ],
   },
@@ -339,7 +353,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     points: [
       [-0.25638, -79.16465],
       [-0.25698, -79.16360],
-      [-0.25715, -79.16210],
+      [-0.25742, -79.16230],
       [-0.25752, -79.16105],
     ],
   },

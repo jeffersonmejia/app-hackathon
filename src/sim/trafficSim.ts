@@ -53,9 +53,9 @@ export interface TrafficInitConfig {
 
 export const SIGNAL_CYCLE_SEC = 18.0;
 const LANE_SEPARATION = 0.22; // Clear physical separation between opposing lanes
-const MIN_BUMPER_GAP = 0.58; // Minimum safe space between bumpers in the same lane
+const MIN_BUMPER_GAP = 0.56; // Minimum safe space between bumpers in the same lane
 const INTERSECTION_LOOKAHEAD = 1.15; // Forward yield distance at cross-streets
-const STOP_LINE_OFFSET = 0.62; // Stop cleanly BEFORE the zebra crosswalk
+const STOP_LINE_OFFSET = 0.65; // Stop cleanly BEFORE the zebra crosswalk
 
 /**
  * Deterministic traffic light phase controller for EW (Av. Quito) vs NS (Av. Tsáchilas / Río Toachi) axes.
@@ -81,7 +81,7 @@ export function createTrafficVehicles(
     const isSuv = cfg.kind === 'suv';
     const halfLength = isBus ? 0.34 : isSuv ? 0.23 : 0.21;
     const halfWidth = isBus ? 0.12 : 0.105;
-    const maxSpeedWorld = isBus ? 0.85 : isSuv ? 1.05 : 1.18;
+    const maxSpeedWorld = isBus ? 1.38 : isSuv ? 1.56 : 1.72;
 
     // Evenly distribute vehicles along their lane so they start well-spaced and never spawn colliding
     const spacing = 1 / Math.max(1, cfg.totalInLane);
@@ -199,20 +199,20 @@ export function stepTrafficVehicles(
         const forwardDist = dx * myPose.fx + dz * myPose.fz;
         const lateralDist = Math.abs(-dx * myPose.fz + dz * myPose.fx);
 
-        if (lateralDist > 0.88) continue;
+        if (lateralDist > 0.96) continue;
 
         const stopLineDist = forwardDist - STOP_LINE_OFFSET - v.halfLength;
-        // Only stop if our front bumper has NOT crossed the stop line yet (cars already inside clear smoothly)
-        if (stopLineDist > -0.04 && stopLineDist < 1.35) {
+        // Only stop if our front bumper has NOT crossed the stop line yet (vehicles already inside clear smoothly)
+        if (stopLineDist > -0.04 && stopLineDist < 2.05) {
           const state = evaluateSignalState(elapsedSec, sig.phaseOffsetSec);
           const myLight = roadAxis === 'ew' ? state.ew : state.ns;
-          if (myLight === 'red' || (myLight === 'yellow' && stopLineDist > 0.18)) {
-            if (stopLineDist < 0.42) {
+          if (myLight === 'red' || (myLight === 'yellow' && stopLineDist > 0.2)) {
+            if (stopLineDist < 0.48) {
               targetSpeed = 0;
               shouldBrake = true;
               isSignalBlocked = true;
             } else {
-              const slowFactor = Math.max(0.08, (stopLineDist - 0.32) / 1.0);
+              const slowFactor = Math.max(0.06, (stopLineDist - 0.38) / 1.55);
               targetSpeed = Math.min(targetSpeed, v.maxSpeedWorld * slowFactor);
               shouldBrake = true;
               isSignalBlocked = true;
@@ -245,11 +245,13 @@ export function stepTrafficVehicles(
       }
     }
 
-    // 3. 2D intersection & cross-street collision avoidance
+    // 3. 2D cross-street intersection collision avoidance (skip same-road vehicles:
+    // same-lane following is handled above and opposing lanes are physically separated by 2*LANE_SEPARATION)
     if (targetSpeed > 0.01) {
       for (let j = 0; j < vehicles.length; j++) {
         if (i === j) continue;
         const other = vehicles[j];
+        if (other.roadIdx === v.roadIdx) continue;
         const otherPose = poses[j];
 
         const dx = otherPose.x - myPose.x;
@@ -285,7 +287,7 @@ export function stepTrafficVehicles(
     }
 
     // 4. Smooth acceleration & braking kinematics
-    const accelRate = targetSpeed < v.currentSpeedWorld ? 5.2 : 1.9;
+    const accelRate = targetSpeed < v.currentSpeedWorld ? 6.8 : 3.4;
     const diff = targetSpeed - v.currentSpeedWorld;
     const maxStep = accelRate * dt;
     if (Math.abs(diff) <= maxStep) {

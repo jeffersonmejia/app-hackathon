@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BridgeDeckSpan } from './bridgeMath';
 import { LandmarkStructureSpec } from './waterSceneMath';
 import { VehicleKind } from './trafficSim';
 import { ZaracayTextureBundle } from './proceduralTextures';
@@ -24,6 +25,189 @@ export interface TrafficLightRig {
   yellowMat: THREE.MeshStandardMaterial;
   greenMat: THREE.MeshStandardMaterial;
 }
+
+/**
+ * Builds a GTA V-style multi-card volumetric leafy foliage cluster BufferGeometry
+ * (9 angled intersecting alpha-cutout leaf cards) for lush organic tropical tree crowns.
+ */
+export function createLeafyFoliageClusterGeometry(): THREE.BufferGeometry {
+  const cards: Array<{
+    pos: [number, number, number];
+    rot: [number, number, number];
+    w: number;
+    h: number;
+  }> = [
+    // Core crossed vertical-angled cards
+    { pos: [0, 0.02, 0], rot: [0.12, 0.0, 0.08], w: 0.44, h: 0.36 },
+    { pos: [0, 0.02, 0], rot: [-0.14, Math.PI * 0.33, -0.06], w: 0.44, h: 0.36 },
+    { pos: [0, 0.02, 0], rot: [0.1, Math.PI * 0.67, 0.09], w: 0.44, h: 0.36 },
+    // Horizontal & cupped spreading canopy planes (critical for aerial/panoramic fullness!)
+    { pos: [0, 0.06, 0], rot: [-Math.PI * 0.44, 0.25, 0.14], w: 0.48, h: 0.44 },
+    { pos: [0.04, -0.02, -0.03], rot: [-Math.PI * 0.56, 1.4, -0.18], w: 0.46, h: 0.44 },
+    // Asymmetric outer leafy boughs breaking up spherical silhouette
+    { pos: [0.11, 0.01, 0.06], rot: [-0.55, 0.62, 0.35], w: 0.34, h: 0.3 },
+    { pos: [-0.11, 0.03, 0.05], rot: [-0.52, -0.78, -0.32], w: 0.34, h: 0.3 },
+    { pos: [0.02, 0.02, -0.11], rot: [0.58, 0.15, -0.25], w: 0.34, h: 0.3 },
+    { pos: [0, 0.12, 0.01], rot: [-Math.PI * 0.48, 2.2, 0.12], w: 0.36, h: 0.34 },
+  ];
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  let vertOffset = 0;
+  for (const card of cards) {
+    euler.set(card.rot[0], card.rot[1], card.rot[2]);
+    quat.setFromEuler(euler);
+    const hw = card.w * 0.5;
+    const hh = card.h * 0.5;
+    const corners: [number, number, number, number, number][] = [
+      [-hw, -hh, 0, 0, 0],
+      [hw, -hh, 0, 1, 0],
+      [hw, hh, 0, 1, 1],
+      [-hw, hh, 0, 0, 1],
+    ];
+    for (const [cx, cy, cz, u, tv] of corners) {
+      v.set(cx, cy, cz).applyQuaternion(quat);
+      v.x += card.pos[0];
+      v.y += card.pos[1];
+      v.z += card.pos[2];
+      positions.push(v.x, v.y, v.z);
+
+      // Soft outward spherical normal so sunlit top & shadowed underside look plush and volumetric!
+      n.set(v.x, v.y + 0.16, v.z).normalize();
+      normals.push(n.x, n.y, n.z);
+      uvs.push(u, tv);
+    }
+    indices.push(
+      vertOffset,
+      vertOffset + 1,
+      vertOffset + 2,
+      vertOffset,
+      vertOffset + 2,
+      vertOffset + 3,
+    );
+    vertOffset += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Low tropical riverbank fern & shrub cluster geometry (6 splayed leafy cards).
+ */
+export function createTropicalBushClusterGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  let offset = 0;
+  for (let i = 0; i < 6; i++) {
+    const yaw = (i / 6) * Math.PI * 2 + 0.2;
+    const pitch = i % 2 === 0 ? -0.45 : -0.78;
+    euler.set(pitch, yaw, 0);
+    quat.setFromEuler(euler);
+    const hw = 0.13;
+    const h = 0.21;
+    const corners: [number, number, number, number, number][] = [
+      [-hw, 0, 0, 0, 0],
+      [hw, 0, 0, 1, 0],
+      [hw, h, 0, 1, 1],
+      [-hw, h, 0, 0, 1],
+    ];
+    for (const [cx, cy, cz, u, tv] of corners) {
+      v.set(cx, cy, cz).applyQuaternion(quat);
+      positions.push(v.x, v.y, v.z);
+      n.set(v.x, v.y + 0.14, v.z).normalize();
+      normals.push(n.x, n.y, n.z);
+      uvs.push(u, tv);
+    }
+    indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
+    offset += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Builds an authentic 3D Ecuadorian pitched gabled roof prism (triangular gable cross-section
+ * with overhanging eaves spanning [-0.55..0.55] X/Z, eave y=0, ridge y=0.22 along Z) for
+ * instanced Santo Domingo residential houses.
+ */
+export function createGabledRoofGeometry(): THREE.BufferGeometry {
+  const hw = 0.55;
+  const hd = 0.54;
+  const h = 0.22;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    ua: [number, number],
+    ub: [number, number],
+    uc: [number, number],
+  ) => {
+    positions.push(...a, ...b, ...c);
+    uvs.push(...ua, ...ub, ...uc);
+  };
+
+  // Left roof slope (-X eave -> ridge)
+  const Lf: [number, number, number] = [-hw, 0, hd];
+  const Lb: [number, number, number] = [-hw, 0, -hd];
+  const Rf: [number, number, number] = [hw, 0, hd];
+  const Rb: [number, number, number] = [hw, 0, -hd];
+  const Tf: [number, number, number] = [0, h, hd];
+  const Tb: [number, number, number] = [0, h, -hd];
+
+  // Left pitched plane (outward normal -X, +Y)
+  pushTri(Lb, Lf, Tf, [0, 0], [1, 0], [1, 1]);
+  pushTri(Lb, Tf, Tb, [0, 0], [1, 1], [0, 1]);
+
+  // Right pitched plane (outward normal +X, +Y)
+  pushTri(Rf, Rb, Tb, [0, 0], [1, 0], [1, 1]);
+  pushTri(Rf, Tb, Tf, [0, 0], [1, 1], [0, 1]);
+
+  // Front gable triangle (+Z)
+  pushTri(Lf, Rf, Tf, [0, 0], [1, 0], [0.5, 0.5]);
+  // Back gable triangle (-Z)
+  pushTri(Rb, Lb, Tb, [0, 0], [1, 0], [0.5, 0.5]);
+
+  // Bottom soffit cap (-Y) so eaves look solid from street level
+  pushTri(Lb, Rb, Rf, [0, 0], [1, 0], [1, 1]);
+  pushTri(Lb, Rf, Lf, [0, 0], [1, 1], [0, 1]);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const SHARED_LEAFY_CLUSTER_GEO = createLeafyFoliageClusterGeometry();
 
 /**
  * Builds a realistic Santo Domingo 3D cantilever traffic light pole with overhanging mast arm,
@@ -200,69 +384,131 @@ export function createRealisticVehicleRig(
   });
 
   if (kind === 'bus') {
+    // Authentic Santo Domingo urban bus: CIA. EJECUTRANS S.A. (Hino 500 body matching the 3 attached photos!)
     const busSideMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: textures.busLivery,
-      roughness: 0.42,
-      metalness: 0.18,
+      map: textures.busEjecutransSide,
+      roughness: 0.34,
+      metalness: 0.28,
     });
-    const busCapMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.45,
-      metalness: 0.15,
+    const busRoofMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.busEjecutransRoof,
+      roughness: 0.42,
+      metalness: 0.16,
     });
     const busFrontMat = new THREE.MeshStandardMaterial({
-      color: 0x0369a1,
-      roughness: 0.38,
+      color: 0xffffff,
+      map: textures.busEjecutransFront,
+      roughness: 0.3,
+      metalness: 0.26,
+    });
+    const busRearMat = new THREE.MeshStandardMaterial({
+      color: 0xf24c1e,
+      roughness: 0.42,
       metalness: 0.22,
     });
+    const busUnderMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.85,
+      metalness: 0.2,
+    });
+    const mirrorHousingMat = new THREE.MeshStandardMaterial({
+      color: 0xea3c19,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
+    const mirrorArmMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2d6d,
+      roughness: 0.4,
+      metalness: 0.35,
+    });
+    const amberMarkerMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.4,
+      roughness: 0.25,
+    });
 
+    // Main sculpted bus chassis hull (BoxGeometry face order: +X, -X, +Y, -Y, +Z front, -Z rear)
     const busBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.25, 0.72),
-      [busSideMat, busSideMat, busCapMat, busCapMat, busFrontMat, busFrontMat],
+      new THREE.BoxGeometry(0.255, 0.265, 0.78),
+      [busSideMat, busSideMat, busRoofMat, busUnderMat, busFrontMat, busRearMat],
     );
-    busBody.position.y = 0.175;
+    busBody.position.y = 0.185;
     group.add(busBody);
 
-    const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(0.215, 0.11, 0.015), GLASS_MAT);
-    frontGlass.position.set(0, 0.225, 0.362);
-    const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.085, 0.015), GLASS_MAT);
-    rearGlass.position.set(0, 0.23, -0.362);
-    group.add(frontGlass, rearGlass);
+    // Sleek dark aerodynamic upper front brow + 4 glowing amber roof clearance lights (photo #3)
+    const frontBrow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.245, 0.032, 0.085),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.28, metalness: 0.42 }),
+    );
+    frontBrow.position.set(0, 0.326, 0.335);
+    frontBrow.rotation.x = 0.2;
+    group.add(frontBrow);
 
-    const acGeo = new THREE.BoxGeometry(0.14, 0.036, 0.22);
-    const ac1 = new THREE.Mesh(acGeo, busCapMat);
-    ac1.position.set(0, 0.315, 0.1);
-    const ac2 = new THREE.Mesh(acGeo, busCapMat);
-    ac2.position.set(0, 0.315, -0.17);
-    group.add(ac1, ac2);
+    const markerGeo = new THREE.BoxGeometry(0.018, 0.012, 0.014);
+    for (const mx of [-0.075, -0.025, 0.025, 0.075]) {
+      const m = new THREE.Mesh(markerGeo, amberMarkerMat);
+      m.position.set(mx, 0.344, 0.365);
+      group.add(m);
+    }
 
-    const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.04, 0.03), CHROME_MAT);
-    bumper.position.set(0, 0.075, 0.365);
+    // Iconic tall forward-arching twin side mirrors (orange/red pods on dark navy arms!)
+    for (const side of [-1, 1]) {
+      const armTop = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.012, 0.065), mirrorArmMat);
+      armTop.position.set(side * 0.132, 0.295, 0.395);
+      const mirrorPod = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.068, 0.028), mirrorHousingMat);
+      mirrorPod.position.set(side * 0.144, 0.255, 0.422);
+      group.add(armTop, mirrorPod);
+    }
+
+    // Rear tinted window & roof A/C unit + emergency ventilation hatch
+    const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(0.215, 0.09, 0.014), GLASS_MAT);
+    rearGlass.position.set(0, 0.242, -0.392);
+    const acPod = new THREE.Mesh(
+      new THREE.BoxGeometry(0.15, 0.028, 0.2),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42, metalness: 0.2 }),
+    );
+    acPod.position.set(0, 0.328, -0.05);
+    const rearStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.045, 0.012),
+      new THREE.MeshStandardMaterial({ color: 0x1a2d6d, roughness: 0.4 }),
+    );
+    rearStripe.position.set(0, 0.165, -0.392);
+    group.add(rearGlass, acPod, rearStripe);
+
+    // Lower silver-chrome front skirt bumper & dual bright LED headlights / brake taillights
+    const bumper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26, 0.036, 0.026),
+      new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.32, metalness: 0.62 }),
+    );
+    bumper.position.set(0, 0.072, 0.392);
     group.add(bumper);
 
-    const lightGeo = new THREE.BoxGeometry(0.042, 0.025, 0.014);
-    for (const sx of [-0.085, 0.085]) {
+    const lightGeo = new THREE.BoxGeometry(0.048, 0.022, 0.014);
+    for (const sx of [-0.088, 0.088]) {
       const hl = new THREE.Mesh(lightGeo, HEADLIGHT_MAT);
-      hl.position.set(sx, 0.115, 0.364);
+      hl.position.set(sx, 0.105, 0.392);
       const tl = new THREE.Mesh(lightGeo, brakeLightsMat);
-      tl.position.set(sx, 0.115, -0.364);
+      tl.position.set(sx, 0.115, -0.394);
       group.add(hl, tl);
     }
 
+    // Heavy-duty Hino 500 bus tires with silver alloy hubs
     for (const [wx, wz] of [
-      [-0.118, 0.22],
-      [0.118, 0.22],
-      [-0.118, -0.22],
-      [0.118, -0.22],
+      [-0.124, 0.235],
+      [0.124, 0.235],
+      [-0.124, -0.225],
+      [0.124, -0.225],
     ]) {
-      const w = createWheelAssembly(wx, 0.044, wz);
-      w.scale.set(1.1, 1.15, 1.15);
+      const w = createWheelAssembly(wx, 0.046, wz);
+      w.scale.set(1.15, 1.2, 1.2);
       wheels.push(w);
       group.add(w);
     }
 
-    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.8), CONTACT_SHADOW_MAT);
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.88), CONTACT_SHADOW_MAT);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.008;
     group.add(shadow);
@@ -974,68 +1220,78 @@ export function buildTropicalPalmGroup(heightScale = 1.0): THREE.Group {
 
 /**
  * Organic multi-branch broad-canopy tropical shade tree matching Parque Zaracay photography
+ * Built with fissured bark trunks/boughs + GTA V-style alpha-cutout leafy branch cards (zero smooth sphere blobs!)
  */
-function buildBroadParkTree(scale = 1.0, darkVariant = false): THREE.Group {
+function buildBroadParkTree(
+  scale = 1.0,
+  darkVariant = false,
+  textures?: ZaracayTextureBundle,
+): THREE.Group {
   const tree = new THREE.Group();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4d382a, roughness: 0.92 });
-  const leafMatA = new THREE.MeshStandardMaterial({
-    color: darkVariant ? 0x1b4624 : 0x265e29,
-    roughness: 0.88,
-  });
-  const leafMatB = new THREE.MeshStandardMaterial({
-    color: darkVariant ? 0x24592c : 0x347832,
-    roughness: 0.85,
-  });
-  const leafMatC = new THREE.MeshStandardMaterial({
-    color: darkVariant ? 0x2e6b35 : 0x438e3a,
-    roughness: 0.84,
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: textures ? 0xffffff : 0x4d382a,
+    map: textures?.treeBark ?? null,
+    bumpMap: textures?.treeBarkBump ?? null,
+    bumpScale: 0.022,
+    roughness: 0.92,
   });
 
-  // Main trunk + 3 diverging upper branches
+  const makeLeafMat = (hex: number) =>
+    new THREE.MeshStandardMaterial({
+      color: hex,
+      map: textures?.foliageCanopyAlpha ?? null,
+      alphaTest: textures ? 0.42 : 0,
+      side: THREE.DoubleSide,
+      roughness: 0.84,
+      metalness: 0.02,
+    });
+
+  const leafMatA = makeLeafMat(darkVariant ? 0x98bf92 : 0xb5d6a6);
+  const leafMatB = makeLeafMat(darkVariant ? 0xb4d4a8 : 0xd2ebb8);
+  const leafMatC = makeLeafMat(darkVariant ? 0xcce0b8 : 0xe5f5c6);
+
+  // Main trunk with flared buttress root collar + 4 diverging upper limbs
   const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.024 * scale, 0.042 * scale, 0.36 * scale, 7),
+    new THREE.CylinderGeometry(0.024 * scale, 0.048 * scale, 0.36 * scale, 7),
     trunkMat,
   );
   trunk.position.y = 0.18 * scale;
   tree.add(trunk);
 
-  for (let b = 0; b < 3; b++) {
-    const ba = (b / 3) * Math.PI * 2 + 0.4;
+  for (let b = 0; b < 4; b++) {
+    const ba = (b / 4) * Math.PI * 2 + 0.35;
     const branch = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.012 * scale, 0.02 * scale, 0.22 * scale, 5),
+      new THREE.CylinderGeometry(0.011 * scale, 0.021 * scale, 0.25 * scale, 6),
       trunkMat,
     );
-    branch.position.set(Math.cos(ba) * 0.07 * scale, 0.36 * scale, Math.sin(ba) * 0.07 * scale);
-    branch.rotation.z = -Math.cos(ba) * 0.52;
-    branch.rotation.x = Math.sin(ba) * 0.52;
+    branch.position.set(Math.cos(ba) * 0.08 * scale, 0.36 * scale, Math.sin(ba) * 0.08 * scale);
+    branch.rotation.z = -Math.cos(ba) * 0.56;
+    branch.rotation.x = Math.sin(ba) * 0.56;
     tree.add(branch);
   }
 
-  // 13 layered small varied foliage clusters forming an airy tropical spreading crown
+  // 11 layered multi-card leafy foliage clusters forming a natural airy tropical shade crown
   const clusters: Array<[number, number, number, number, number, number]> = [
-    [0, 0.46, 0, 0.22, 0.12, 0],
-    [-0.17, 0.42, 0.11, 0.18, 0.11, 1],
-    [0.18, 0.43, -0.09, 0.19, 0.11, 1],
-    [0.14, 0.4, 0.16, 0.17, 0.1, 0],
-    [-0.15, 0.41, -0.15, 0.18, 0.1, 0],
-    [-0.26, 0.37, -0.02, 0.15, 0.09, 2],
-    [0.25, 0.38, 0.05, 0.15, 0.09, 2],
-    [0.02, 0.39, 0.25, 0.15, 0.09, 1],
-    [-0.03, 0.4, -0.24, 0.15, 0.09, 1],
-    [0.08, 0.53, 0.06, 0.16, 0.1, 2],
-    [-0.09, 0.54, -0.05, 0.16, 0.1, 2],
-    [0.01, 0.58, 0.0, 0.14, 0.09, 2],
-    [-0.18, 0.49, 0.04, 0.13, 0.08, 1],
+    [0, 0.47, 0, 1.08, 0.82, 0],
+    [-0.17, 0.43, 0.11, 0.88, 0.74, 1],
+    [0.18, 0.44, -0.09, 0.92, 0.76, 1],
+    [0.14, 0.41, 0.16, 0.84, 0.72, 0],
+    [-0.15, 0.42, -0.15, 0.86, 0.72, 0],
+    [-0.25, 0.39, -0.02, 0.74, 0.66, 2],
+    [0.24, 0.4, 0.05, 0.74, 0.66, 2],
+    [0.02, 0.41, 0.24, 0.76, 0.68, 1],
+    [-0.03, 0.42, -0.23, 0.76, 0.68, 1],
+    [0.08, 0.54, 0.05, 0.82, 0.72, 2],
+    [-0.08, 0.56, -0.04, 0.78, 0.7, 2],
   ];
   const mats = [leafMatA, leafMatB, leafMatC];
-  const puffGeo = new THREE.DodecahedronGeometry(1, 1);
   for (let i = 0; i < clusters.length; i++) {
     const [px, py, pz, rXZ, rY, mIdx] = clusters[i];
-    const puff = new THREE.Mesh(puffGeo, mats[mIdx]);
-    puff.position.set(px * scale, py * scale, pz * scale);
-    puff.rotation.set(i * 0.7, i * 1.1, i * 0.5);
-    puff.scale.set(rXZ * scale, rY * scale, rXZ * scale * 0.94);
-    tree.add(puff);
+    const cluster = new THREE.Mesh(SHARED_LEAFY_CLUSTER_GEO, mats[mIdx]);
+    cluster.position.set(px * scale, py * scale, pz * scale);
+    cluster.rotation.set((i % 3) * 0.12 - 0.1, i * 1.15, (i % 2) * 0.1 - 0.05);
+    cluster.scale.set(rXZ * scale, rY * scale, rXZ * scale * 0.96);
+    tree.add(cluster);
   }
   return tree;
 }
@@ -1051,17 +1307,19 @@ function buildBroadParkTree(scale = 1.0, darkVariant = false): THREE.Group {
  *   and heavy concrete wing abutments.
  */
 export function buildDetailedBridgeGroup(
-  lengthScale: number,
+  span: BridgeDeckSpan,
   textures: ZaracayTextureBundle,
   variant: 'toachi' | 'calazacon' = 'toachi',
 ): THREE.Group {
   const group = new THREE.Group();
-  const deckLen = 2.72 * lengthScale;
   const isCalazacon = variant === 'calazacon';
-  const roadW = isCalazacon ? 1.24 : 1.06;
-  const walkW = 0.21;
+  const roadW = span.roadHalfWidth * 2;
+  const walkW = Math.max(0.16, span.totalHalfWidth - span.roadHalfWidth);
+  const deckSlopedLen = span.slopedLength;
   const edgeX = roadW * 0.5 + walkW * 0.5;
-  const railX = roadW * 0.5 + walkW - 0.03;
+  const railX = roadW * 0.5 + walkW - 0.032;
+  const slopeTan = Math.tan(span.pitchRad);
+  const deckYAtLocalZ = (lz: number) => -lz * slopeTan;
 
   const deckMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1070,14 +1328,21 @@ export function buildDetailedBridgeGroup(
     metalness: 0.06,
   });
   const concreteMat = new THREE.MeshStandardMaterial({
-    color: 0xd4d8de,
-    roughness: 0.82,
-    metalness: 0.05,
+    color: 0xe6eaef,
+    map: textures.concreteWeathered,
+    roughness: 0.84,
+    metalness: 0.04,
   });
   const concreteDarkMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa3af,
-    roughness: 0.88,
+    color: 0xb0b8c2,
+    map: textures.concreteWeathered,
+    roughness: 0.9,
     metalness: 0.04,
+  });
+  const jointSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.45,
+    metalness: 0.72,
   });
   const curbSafetyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1102,9 +1367,10 @@ export function buildDetailedBridgeGroup(
     metalness: 0.72,
   });
   const gabionMat = new THREE.MeshStandardMaterial({
-    color: 0x6b7280,
+    color: 0xbec2c6,
+    map: textures.riverbedStone,
     roughness: 0.94,
-    metalness: 0.08,
+    metalness: 0.06,
   });
   const lampGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfffbeb,
@@ -1113,121 +1379,163 @@ export function buildDetailedBridgeGroup(
     roughness: 0.2,
   });
 
-  // 1. Main asphalt roadway deck slab
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(roadW, 0.13, deckLen), deckMat);
-  deck.position.y = 0.065;
-  group.add(deck);
+  // Sub-group aligned precisely with the graded bridge slope (top of asphalt sits at local y = 0!)
+  const deckGroup = new THREE.Group();
+  deckGroup.rotation.x = span.pitchRad;
+  group.add(deckGroup);
 
-  // 2. Post-tensioned longitudinal concrete girders underneath (single clear span — NO mid-channel piers!)
+  // 1. Main asphalt roadway deck slab (top surface flush at y = 0, seamless with street elevation!)
+  const deckThickness = 0.13;
+  const deck = new THREE.Mesh(
+    new THREE.BoxGeometry(roadW, deckThickness, deckSlopedLen + 0.04),
+    deckMat,
+  );
+  deck.position.y = -deckThickness * 0.5;
+  deck.receiveShadow = true;
+  deckGroup.add(deck);
+
+  // Metallic expansion joint plates (juntas de dilatación) at both abutment thresholds
+  const jointGeo = new THREE.BoxGeometry(roadW + walkW * 1.9, 0.018, 0.055);
+  for (const zSign of [-1, 1]) {
+    const joint = new THREE.Mesh(jointGeo, jointSteelMat);
+    joint.position.set(0, -0.002, zSign * (deckSlopedLen * 0.5));
+    deckGroup.add(joint);
+  }
+
+  // 2. Post-tensioned longitudinal concrete box-girders underneath (single clear span — NO mid-channel piers!)
   const girderCount = isCalazacon ? 4 : 3;
-  const girderGeo = new THREE.BoxGeometry(isCalazacon ? 0.18 : 0.13, 0.24, deckLen * 0.96);
+  const girderGeo = new THREE.BoxGeometry(isCalazacon ? 0.15 : 0.12, 0.22, deckSlopedLen * 0.96);
   for (let g = 0; g < girderCount; g++) {
     const frac = g / (girderCount - 1) - 0.5;
     const girder = new THREE.Mesh(girderGeo, concreteDarkMat);
-    girder.position.set(frac * (roadW * 0.76), -0.11, 0);
-    group.add(girder);
+    girder.position.set(frac * (roadW * 0.74), -deckThickness - 0.1, 0);
+    deckGroup.add(girder);
   }
   // Transverse concrete diaphragms stiffening the underside girders
-  const diaphragmGeo = new THREE.BoxGeometry(roadW + walkW * 1.6, 0.16, 0.1);
-  for (const dz of [-deckLen * 0.32, 0, deckLen * 0.32]) {
+  const diaphragmGeo = new THREE.BoxGeometry(roadW + walkW * 1.5, 0.15, 0.09);
+  for (const dz of [-deckSlopedLen * 0.3, 0, deckSlopedLen * 0.3]) {
     const diag = new THREE.Mesh(diaphragmGeo, concreteDarkMat);
-    diag.position.set(0, -0.08, dz);
-    group.add(diag);
+    diag.position.set(0, -deckThickness - 0.075, dz);
+    deckGroup.add(diag);
   }
 
   // 3. Raised concrete pedestrian sidewalks + yellow-and-black painted safety inner curbs
-  const walkGeo = new THREE.BoxGeometry(walkW, 0.18, deckLen);
-  const curbGeo = new THREE.BoxGeometry(0.055, 0.19, deckLen);
+  const walkGeo = new THREE.BoxGeometry(walkW, 0.175, deckSlopedLen + 0.02);
+  const curbGeo = new THREE.BoxGeometry(0.048, 0.185, deckSlopedLen + 0.02);
+  const plinthGeo = new THREE.BoxGeometry(0.058, 0.075, deckSlopedLen + 0.02);
+  const tubeGeo = new THREE.CylinderGeometry(0.015, 0.015, deckSlopedLen, 8);
+  tubeGeo.rotateX(Math.PI / 2);
+
   for (const sign of [-1, 1]) {
     const walk = new THREE.Mesh(walkGeo, concreteMat);
-    walk.position.set(sign * edgeX, 0.095, 0);
+    walk.position.set(sign * edgeX, -0.032, 0);
     const curb = new THREE.Mesh(curbGeo, curbSafetyMat);
-    curb.position.set(sign * (roadW * 0.5 + 0.025), 0.102, 0);
-    group.add(walk, curb);
-  }
-
-  // 4. GAD Municipal Yellow & Lead-Grey Double Tubular Metal Railings + Low Concrete Parapet Plinth
-  const plinthGeo = new THREE.BoxGeometry(0.065, 0.075, deckLen);
-  const tubeGeo = new THREE.CylinderGeometry(0.017, 0.017, deckLen, 8);
-  tubeGeo.rotateX(Math.PI / 2);
-  const postGeo = new THREE.BoxGeometry(0.042, 0.24, 0.042);
-
-  for (const sign of [-1, 1]) {
+    curb.position.set(sign * (roadW * 0.5 + 0.022), -0.024, 0);
     const sx = sign * railX;
     const plinth = new THREE.Mesh(plinthGeo, concreteMat);
-    plinth.position.set(sx, 0.21, 0);
+    plinth.position.set(sx, 0.085, 0);
     const topYellowTube = new THREE.Mesh(tubeGeo, railYellowMat);
-    topYellowTube.position.set(sx, 0.37, 0);
+    topYellowTube.position.set(sx, 0.245, 0);
     const midGreyTube = new THREE.Mesh(tubeGeo, railLeadGreyMat);
-    midGreyTube.position.set(sx, 0.295, 0);
-    group.add(plinth, topYellowTube, midGreyTube);
+    midGreyTube.position.set(sx, 0.17, 0);
+    deckGroup.add(walk, curb, plinth, topYellowTube, midGreyTube);
+  }
 
-    const postCount = 9;
+  if (isCalazacon) {
+    const median = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.065, deckSlopedLen), curbSafetyMat);
+    median.position.set(0, 0.025, 0);
+    deckGroup.add(median);
+  }
+
+  // 4. Plumb-vertical structural elements (railing posts, entrance bollards, LED streetlamps & grounded abutments)
+  const postGeo = new THREE.BoxGeometry(0.038, 0.24, 0.038);
+  const bollardGeo = new THREE.BoxGeometry(0.09, 0.28, 0.11);
+  const postCount = 9;
+  for (const sign of [-1, 1]) {
+    const sx = sign * railX;
     for (let p = 0; p < postCount; p++) {
-      const pz = (p / (postCount - 1) - 0.5) * (deckLen - 0.14);
-      const post = new THREE.Mesh(postGeo, p % 2 === 0 ? railLeadGreyMat : railYellowMat);
-      post.position.set(sx, 0.27, pz);
+      const lz = (p / (postCount - 1) - 0.5) * (span.deckLength - 0.12);
+      const yBase = deckYAtLocalZ(lz);
+      const isEnd = p === 0 || p === postCount - 1;
+      const post = new THREE.Mesh(
+        isEnd ? bollardGeo : postGeo,
+        isEnd ? concreteMat : p % 2 === 0 ? railLeadGreyMat : railYellowMat,
+      );
+      post.position.set(sx, yBase + (isEnd ? 0.14 : 0.145), lz);
       group.add(post);
     }
   }
 
-  // 5. Lighting: Calazacón has central median (parterre) + double-arm LED masts; Toachi has bilateral galvanized LED poles
+  // 5. Plumb-vertical LED streetlamps matching Santo Domingo municipal viaducts
   if (isCalazacon) {
-    const median = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, deckLen), curbSafetyMat);
-    median.position.set(0, 0.165, 0);
-    group.add(median);
-
-    for (const pz of [-deckLen * 0.26, deckLen * 0.26]) {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.025, 0.72, 7), galvPoleMat);
-      pole.position.set(0, 0.54, pz);
-      const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.02, 0.02), galvPoleMat);
-      crossArm.position.set(0, 0.89, pz);
-      for (const lx of [-0.15, 0.15]) {
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.036), lampGlowMat);
-        bulb.position.set(lx, 0.875, pz);
+    for (const pz of [-span.deckLength * 0.26, span.deckLength * 0.26]) {
+      const yBase = deckYAtLocalZ(pz);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.024, 0.72, 7), galvPoleMat);
+      pole.position.set(0, yBase + 0.38, pz);
+      const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.02, 0.02), galvPoleMat);
+      crossArm.position.set(0, yBase + 0.73, pz);
+      for (const lx of [-0.14, 0.14]) {
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.022, 0.034), lampGlowMat);
+        bulb.position.set(lx, yBase + 0.715, pz);
         group.add(bulb);
       }
       group.add(pole, crossArm);
     }
   } else {
-    for (const pz of [-deckLen * 0.3, 0, deckLen * 0.3]) {
+    for (const pz of [-span.deckLength * 0.3, 0, span.deckLength * 0.3]) {
+      const yBase = deckYAtLocalZ(pz);
       for (const sign of [-1, 1]) {
-        const sx = sign * (railX - 0.02);
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.022, 0.64, 7), galvPoleMat);
-        pole.position.set(sx, 0.5, pz);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.018), galvPoleMat);
-        arm.position.set(sx - sign * 0.08, 0.81, pz);
-        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.02, 0.034), lampGlowMat);
-        bulb.position.set(sx - sign * 0.15, 0.796, pz);
+        const sx = sign * (railX - 0.015);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.021, 0.62, 7), galvPoleMat);
+        pole.position.set(sx, yBase + 0.36, pz);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.018, 0.018), galvPoleMat);
+        arm.position.set(sx - sign * 0.07, yBase + 0.66, pz);
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.02, 0.032), lampGlowMat);
+        bulb.position.set(sx - sign * 0.14, yBase + 0.646, pz);
         group.add(pole, arm, bulb);
       }
     }
   }
 
-  // 6. Bank-Side Reinforced Concrete End Abutments (estribos) + Stone Gabion Wing Walls (gaviones)
-  // Positioned cleanly at the extreme riverbanks (z = +/- deckLen * 0.48) leaving the Río Pove channel wide open!
-  const abutmentGeo = new THREE.BoxGeometry(roadW + walkW * 2.1, 1.95, 0.36);
-  const gabionTierGeo = new THREE.BoxGeometry(0.28, 0.36, 0.56);
-  for (const zSign of [-1, 1]) {
-    const az = zSign * (deckLen * 0.47);
-    const abutment = new THREE.Mesh(abutmentGeo, concreteDarkMat);
-    abutment.position.set(0, -0.96, az);
-    group.add(abutment);
+  // 6. Deeply Grounded Reinforced Concrete End Abutments (estribos) & Neatly Recessed Bank Retaining Wing Walls
+  // Buried deep below riverbank terrain so ZERO hollow gaps ever show beneath bridge approaches!
+  const abutmentW = roadW + walkW * 2.04;
+  const abutmentGeo = new THREE.BoxGeometry(abutmentW, 2.35, 0.44);
+  const seatBeamGeo = new THREE.BoxGeometry(abutmentW + 0.08, 0.16, 0.52);
+  const wingWallGeo = new THREE.BoxGeometry(0.16, 1.55, 0.72);
+  const riprapGeo = new THREE.BoxGeometry(0.24, 0.85, 0.64);
 
-    // Stepped grey stone gabion retaining wing walls flanking both sides of each abutment
+  for (const zSign of [-1, 1]) {
+    const az = zSign * (span.halfLength - 0.16);
+    const yTop = deckYAtLocalZ(az);
+
+    const seatBeam = new THREE.Mesh(seatBeamGeo, concreteMat);
+    seatBeam.position.set(0, yTop - 0.18, az);
+    const abutment = new THREE.Mesh(abutmentGeo, concreteDarkMat);
+    abutment.position.set(0, yTop - 1.32, az);
+    group.add(seatBeam, abutment);
+
+    // Flared concrete wing retaining walls + embedded riverbank stone riprap cleanly below deck level
     for (const xSign of [-1, 1]) {
-      for (let tier = 0; tier < 2; tier++) {
-        const gabion = new THREE.Mesh(gabionTierGeo, gabionMat);
-        gabion.position.set(
-          xSign * (roadW * 0.5 + walkW + 0.14 + tier * 0.08),
-          -0.28 - tier * 0.34,
-          az - zSign * (0.14 + tier * 0.1),
-        );
-        group.add(gabion);
-      }
+      const wing = new THREE.Mesh(wingWallGeo, concreteDarkMat);
+      wing.position.set(
+        xSign * (abutmentW * 0.5 + 0.04),
+        yTop - 0.88,
+        az + zSign * 0.24,
+      );
+      wing.rotation.y = xSign * zSign * 0.22;
+      const riprap = new THREE.Mesh(riprapGeo, gabionMat);
+      riprap.position.set(
+        xSign * (abutmentW * 0.5 + 0.12),
+        yTop - 0.92,
+        az - zSign * 0.14,
+      );
+      group.add(wing, riprap);
     }
   }
 
+  group.position.set(span.centerX, span.centerTopY, span.centerZ);
+  group.rotation.y = span.yawRad;
   return group;
 }
 
@@ -1269,9 +1577,25 @@ export function buildEcologicalBoardwalkGroup(
   const deckWidth = 0.24;
   const railHalfW = deckWidth * 0.46;
 
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i];
-    const b = points[i + 1];
+  // Smooth node heights gently so the wooden caminería has clean architectural grades with zero broken kinks
+  const smoothPts = points.map((pt, idx) => {
+    if (idx === 0 || idx === points.length - 1) return { ...pt };
+    const prev = points[idx - 1];
+    const next = points[idx + 1];
+    return {
+      x: pt.x,
+      y: pt.y * 0.5 + (prev.y + next.y) * 0.25,
+      z: pt.z,
+    };
+  });
+
+  const pilingGeo = new THREE.CylinderGeometry(0.014, 0.017, 0.72, 6);
+  const footingGeo = new THREE.CylinderGeometry(0.028, 0.034, 0.08, 6);
+  const postGeo = new THREE.BoxGeometry(0.018, 0.145, 0.018);
+
+  for (let i = 0; i < smoothPts.length - 1; i++) {
+    const a = smoothPts[i];
+    const b = smoothPts[i + 1];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const dz = b.z - a.z;
@@ -1283,6 +1607,7 @@ export function buildEcologicalBoardwalkGroup(
     const midZ = (a.z + b.z) * 0.5;
     const yaw = Math.atan2(dx, dz);
     const pitch = -Math.atan2(dy, segLen);
+    const span3D = Math.hypot(segLen, dy);
 
     const segGroup = new THREE.Group();
     segGroup.position.set(midX, midY, midZ);
@@ -1291,44 +1616,64 @@ export function buildEcologicalBoardwalkGroup(
     segGroup.rotation.x = pitch;
 
     // Varnished wooden plank walkway deck
-    const plankDeck = new THREE.Mesh(new THREE.BoxGeometry(deckWidth, 0.032, segLen + 0.03), woodDeckMat);
+    const plankDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(deckWidth, 0.032, span3D + 0.035),
+      woodDeckMat,
+    );
     segGroup.add(plankDeck);
 
-    // Side dark steel longitudinal stringer beams
+    // Side dark steel longitudinal stringer beams & wooden handrails
     for (const sx of [-railHalfW, railHalfW]) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, segLen + 0.02), steelMat);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, span3D + 0.025), steelMat);
       beam.position.set(sx, -0.03, 0);
       segGroup.add(beam);
 
-      // Wooden top handrail + mid bar
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, segLen + 0.02), woodRailMat);
-      topRail.position.set(sx, 0.135, 0);
-      const midRail = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, segLen + 0.02), woodRailMat);
-      midRail.position.set(sx, 0.075, 0);
+      const topRail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.022, 0.022, span3D + 0.025),
+        woodRailMat,
+      );
+      topRail.position.set(sx, 0.138, 0);
+      const midRail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.014, 0.014, span3D + 0.025),
+        woodRailMat,
+      );
+      midRail.position.set(sx, 0.076, 0);
       segGroup.add(topRail, midRail);
-    }
-
-    // Steel support pilings down into riverbank + handrail posts at segment ends
-    for (const pz of [-segLen * 0.42, segLen * 0.42]) {
-      for (const sx of [-railHalfW, railHalfW]) {
-        const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.48, 6), steelMat);
-        piling.position.set(sx, -0.24, pz);
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.14, 0.018), steelMat);
-        post.position.set(sx, 0.07, pz);
-        segGroup.add(piling, post);
-      }
     }
 
     // Low warm LED bollard lamp every other segment on riverside edge
     if (i % 2 === 0) {
       const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.11, 6), steelMat);
       bollard.position.set(railHalfW + 0.012, 0.07, 0);
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.024, 6), bollardGlowMat);
+      const cap = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.013, 0.013, 0.024, 6),
+        bollardGlowMat,
+      );
       cap.position.set(railHalfW + 0.012, 0.13, 0);
       segGroup.add(bollard, cap);
     }
 
     group.add(segGroup);
+
+    // Strictly plumb-vertical steel pilings & handrail posts grounded deep into riverbank
+    const rightX = dz / segLen;
+    const rightZ = -dx / segLen;
+    for (const frac of i === 0 ? [0.05, 0.5, 0.95] : [0.5, 0.95]) {
+      const px = a.x + dx * frac;
+      const py = a.y + dy * frac + 0.14;
+      const pz = a.z + dz * frac;
+      for (const side of [-1, 1]) {
+        const wx = px + rightX * side * railHalfW;
+        const wz = pz + rightZ * side * railHalfW;
+        const piling = new THREE.Mesh(pilingGeo, steelMat);
+        piling.position.set(wx, py - 0.37, wz);
+        const footing = new THREE.Mesh(footingGeo, steelMat);
+        footing.position.set(wx, py - 0.18, wz);
+        const post = new THREE.Mesh(postGeo, steelMat);
+        post.position.set(wx, py + 0.072, wz);
+        group.add(piling, footing, post);
+      }
+    }
   }
 
   return group;
@@ -2180,7 +2525,7 @@ export function buildDetailedLandmarkGroup(
       [-0.38, -1.12, 0.92, false], // Right-mid park shade canopy
     ];
     for (const [tx, tz, sc, dark] of parkTrees) {
-      const tree = buildBroadParkTree(sc, dark);
+      const tree = buildBroadParkTree(sc, dark, textures);
       tree.position.set(tx, 0.07, tz);
       group.add(tree);
     }
@@ -2430,6 +2775,24 @@ export function buildDetailedLandmarkGroup(
     );
     tank.position.set(spec.widthM * 0.18, spec.heightM * 1.44 + 0.11, -spec.depthM * 0.15);
     group.add(mainWing, upperTier, roofA, roofB, tank);
+  }
+
+  // Grounded concrete retaining plinth underneath non-plaza landmarks so zero corners float on slopes
+  if (spec.kind !== 'plaza_monument') {
+    const plinthDepth = 0.56;
+    const plinthScale = spec.kind === 'municipality' ? 1.16 : 0.99;
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0x7c8591,
+      map: textures.concreteWeathered,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    const plinth = new THREE.Mesh(
+      new THREE.BoxGeometry(spec.widthM * plinthScale, plinthDepth, spec.depthM * plinthScale),
+      plinthMat,
+    );
+    plinth.position.y = -plinthDepth * 0.5 + 0.015;
+    group.add(plinth);
   }
 
   group.rotation.y = spec.yawRad;

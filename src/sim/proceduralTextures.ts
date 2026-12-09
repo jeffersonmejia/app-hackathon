@@ -26,6 +26,14 @@ export interface ZaracayTextureBundle {
   zebraCrosswalk: THREE.CanvasTexture;
   plazaPaver: THREE.CanvasTexture;
   busLivery: THREE.CanvasTexture;
+  busEjecutransSide: THREE.CanvasTexture;
+  busEjecutransFront: THREE.CanvasTexture;
+  busEjecutransRoof: THREE.CanvasTexture;
+  foliageCanopyAlpha: THREE.CanvasTexture;
+  treeBark: THREE.CanvasTexture;
+  treeBarkBump: THREE.CanvasTexture;
+  concreteWeathered: THREE.CanvasTexture;
+  riverbedStone: THREE.CanvasTexture;
   sunGlow: THREE.CanvasTexture;
   cloudPuffSoft: THREE.CanvasTexture;
   valleyGround: THREE.CanvasTexture;
@@ -1135,23 +1143,518 @@ function createCloudPuffSoftTexture(): THREE.CanvasTexture {
 }
 
 function createValleyGroundTexture(maxAniso: number): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#476542';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 420; i++) {
-    const x = hashSeed(i * 3.3 + 1) * 256;
-    const y = hashSeed(i * 7.1 + 2) * 256;
-    const w = 6 + hashSeed(i * 5.9 + 3) * 18;
-    const h = 6 + hashSeed(i * 9.7 + 4) * 18;
+  const [c, ctx] = makeCanvas(512, 512);
+  // Deep Chocó-Andino humid tropical forest base
+  ctx.fillStyle = '#2d4728';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Layered organic mossy soil & shadowed canopy depressions
+  for (let i = 0; i < 620; i++) {
+    const x = hashSeed(i * 3.3 + 1.1) * 512;
+    const y = hashSeed(i * 7.1 + 2.2) * 512;
+    const r = 8 + hashSeed(i * 5.9 + 3.3) * 24;
     ctx.fillStyle =
-      i % 7 === 0
-        ? 'rgba(130, 134, 118, 0.25)'
+      i % 5 === 0
+        ? 'rgba(22, 42, 20, 0.42)'
         : i % 3 === 0
-          ? 'rgba(42, 74, 38, 0.35)'
-          : 'rgba(90, 122, 68, 0.28)';
-    ctx.fillRect(x, y, w, h);
+          ? 'rgba(62, 96, 46, 0.34)'
+          : 'rgba(84, 118, 56, 0.25)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
   }
-  return finalizeTexture(c, maxAniso, true, 14, 12, true);
+
+  // Sunlit tree-crown foliage clusters & subtle hillside texture grain
+  for (let i = 0; i < 480; i++) {
+    const x = hashSeed(i * 11.7 + 4.4) * 512;
+    const y = hashSeed(i * 13.3 + 5.5) * 512;
+    const r = 3 + hashSeed(i * 17.1 + 6.6) * 8;
+    ctx.fillStyle =
+      i % 9 === 0
+        ? 'rgba(132, 158, 72, 0.32)'
+        : i % 4 === 0
+          ? 'rgba(34, 68, 32, 0.4)'
+          : 'rgba(96, 134, 64, 0.28)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return finalizeTexture(c, maxAniso, true, 16, 14, true);
+}
+
+/**
+ * Authentic Santo Domingo urban transit bus side livery: CIA. EJECUTRANS S.A. (units #58 / #84)
+ * Matching attached photos: metallic silver-grey hull, bold sweeping vibrant orange (#f24c1e)
+ * lower wave, deep navy blue (#1a2d6d) sweeping curve, tinted window band with silhouettes,
+ * "ENTRADA" & "SALIDA" doors, "CIA. EJECUTRANS" lettering, and tricolor rear corner stripe.
+ */
+function createBusEjecutransSideTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 256);
+
+  // Metallic silver-grey body base
+  const bodyGrad = ctx.createLinearGradient(0, 0, 0, 256);
+  bodyGrad.addColorStop(0, '#eef2f6');
+  bodyGrad.addColorStop(0.5, '#cfd6df');
+  bodyGrad.addColorStop(1, '#adb7c4');
+  ctx.fillStyle = bodyGrad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Crisp white upper roof edge & Ecuador/SD tricolor rear stripe (left = rear, right = front)
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 26);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(10, 14, 34, 14);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(44, 14, 34, 14);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(78, 14, 34, 14);
+
+  // Bold sweeping vibrant orange lower wave across rear & middle body
+  ctx.fillStyle = '#f24c1e';
+  ctx.beginPath();
+  ctx.moveTo(0, 142);
+  ctx.quadraticCurveTo(135, 138, 224, 198);
+  ctx.quadraticCurveTo(310, 242, 412, 212);
+  ctx.lineTo(412, 256);
+  ctx.lineTo(0, 256);
+  ctx.closePath();
+  ctx.fill();
+
+  // Deep navy blue (#1a2d6d) sweeping curve soaring from mid-body toward front door
+  ctx.fillStyle = '#1a2d6d';
+  ctx.beginPath();
+  ctx.moveTo(156, 142);
+  ctx.quadraticCurveTo(265, 148, 434, 174);
+  ctx.lineTo(434, 214);
+  ctx.quadraticCurveTo(322, 188, 268, 232);
+  ctx.quadraticCurveTo(212, 198, 156, 142);
+  ctx.closePath();
+  ctx.fill();
+
+  // Dynamic silver-white swoop accent slicing through the navy & orange wave
+  ctx.fillStyle = '#d8dee8';
+  ctx.beginPath();
+  ctx.moveTo(186, 152);
+  ctx.quadraticCurveTo(254, 194, 304, 214);
+  ctx.quadraticCurveTo(260, 238, 218, 216);
+  ctx.closePath();
+  ctx.fill();
+
+  // Narrow orange upper pinstripe along window beltline
+  ctx.fillStyle = '#f24c1e';
+  ctx.fillRect(0, 134, 464, 7);
+
+  // Continuous dark tinted panoramic passenger window ribbon
+  const winGrad = ctx.createLinearGradient(0, 28, 0, 132);
+  winGrad.addColorStop(0, '#090d14');
+  winGrad.addColorStop(0.45, '#1e293b');
+  winGrad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = winGrad;
+  ctx.fillRect(8, 30, 496, 102);
+
+  // Subtle seated passenger silhouettes & bright sky glare reflections inside windows
+  for (let w = 0; w < 8; w++) {
+    const wx = 18 + w * 60;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.fillRect(wx + 4, 36, 48, 26);
+    if (w > 0 && w < 7) {
+      ctx.fillStyle = w % 2 === 0 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(248, 250, 252, 0.2)';
+      ctx.beginPath();
+      ctx.arc(wx + 24, 92, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(wx + 13, 102, 22, 24);
+    }
+    // Vertical black window mullions
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(wx - 4, 30, 5, 102);
+  }
+
+  // Front "ENTRADA" & Rear "SALIDA" folding transit doors + glowing red header decals
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(452, 34, 48, 206);
+  ctx.fillRect(68, 38, 48, 198);
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(454, 54, 44, 182);
+  ctx.strokeRect(70, 56, 44, 176);
+
+  ctx.fillStyle = '#f97316';
+  ctx.font = '900 12px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ENTRADA', 476, 46);
+  ctx.fillText('SALIDA', 92, 50);
+
+  // Crisp "CIA. EJECUTRANS" lettering + unit number "58" in orange/white on navy band
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'italic 900 22px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('CIA. EJECUTRANS', 240, 180);
+  ctx.fillStyle = '#f97316';
+  ctx.font = '900 18px Arial, sans-serif';
+  ctx.fillText('58', 422, 180);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 10px Arial, sans-serif';
+  ctx.fillText('SANTO DOMINGO', 244, 196);
+
+  // Dark semicircular wheel-arch cutouts
+  ctx.fillStyle = '#18181b';
+  for (const wx of [146, 396]) {
+    ctx.beginPath();
+    ctx.arc(wx, 256, 36, Math.PI, 0);
+    ctx.fill();
+  }
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Authentic front facade of CIA. EJECUTRANS S.A. Hino 500 Santo Domingo urban bus:
+ * Blue/orange windshield brow ("CIA. EJECUTRANS S.A."), route placard ("16 SHOPPING / CENTRO PARQUE"),
+ * twin wipers, silver nose with blue/orange curved smile, chrome Hino emblem, and LED headlights.
+ */
+function createBusEjecutransFrontTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+
+  // Metallic silver nose body
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#eef2f6');
+  grad.addColorStop(0.55, '#cbd5e1');
+  grad.addColorStop(1, '#94a3b8');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Sleek dark upper roof brow + orange accent line
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 256, 22);
+  ctx.fillStyle = '#f24c1e';
+  ctx.fillRect(10, 20, 236, 6);
+
+  // Large wraparound dark tinted front windshield
+  const wGrad = ctx.createLinearGradient(0, 32, 0, 152);
+  wGrad.addColorStop(0, '#10203a');
+  wGrad.addColorStop(0.45, '#1e334d');
+  wGrad.addColorStop(1, '#0b1322');
+  ctx.fillStyle = wGrad;
+  ctx.beginPath();
+  ctx.roundRect(14, 32, 228, 122, 10);
+  ctx.fill();
+
+  // Blue top windshield banner: "CIA. EJECUTRANS S.A." in bold orange/white
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(18, 34, 220, 22);
+  ctx.fillStyle = '#f97316';
+  ctx.font = '900 15px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('CIA. EJECUTRANS S.A.', 128, 46);
+
+  // Authentic white route placard behind windshield ("16 SHOPPING / CENTRO PARQUE")
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.92)';
+  ctx.fillRect(42, 114, 114, 34);
+  ctx.fillStyle = '#dc2626';
+  ctx.font = '900 13px Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('16', 46, 125);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 9px Arial, sans-serif';
+  ctx.fillText('SHOPPING', 66, 124);
+  ctx.fillText('CENTRO PARQUE', 46, 136);
+  ctx.fillText('AV. 29 MAYO', 46, 145);
+
+  // Twin windshield wipers
+  ctx.strokeStyle = '#090d14';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(108, 156);
+  ctx.lineTo(132, 92);
+  ctx.moveTo(164, 156);
+  ctx.lineTo(148, 92);
+  ctx.stroke();
+
+  // Iconic Hino 500 curved navy-blue & vibrant orange nose smile graphics
+  ctx.fillStyle = '#1a2d6d';
+  ctx.beginPath();
+  ctx.moveTo(16, 162);
+  ctx.quadraticCurveTo(128, 186, 240, 162);
+  ctx.lineTo(222, 194);
+  ctx.quadraticCurveTo(128, 212, 34, 194);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#f24c1e';
+  ctx.beginPath();
+  ctx.moveTo(122, 192);
+  ctx.quadraticCurveTo(192, 190, 244, 166);
+  ctx.lineTo(234, 192);
+  ctx.quadraticCurveTo(186, 210, 122, 206);
+  ctx.closePath();
+  ctx.fill();
+
+  // Chrome Hino H-emblem centered on nose
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(128, 190, 16, 11, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(118, 187, 20, 4);
+
+  // Swept bright LED headlights + lower chrome intake grille + license plate
+  ctx.fillStyle = '#fef9c3';
+  ctx.beginPath();
+  ctx.moveTo(12, 196);
+  ctx.lineTo(66, 210);
+  ctx.lineTo(54, 224);
+  ctx.lineTo(10, 214);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(244, 196);
+  ctx.lineTo(190, 210);
+  ctx.lineTo(202, 224);
+  ctx.lineTo(246, 214);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(78, 214, 100, 22);
+  ctx.fillStyle = '#cbd5e1';
+  for (let gy = 218; gy <= 230; gy += 6) {
+    ctx.fillRect(82, gy, 92, 2);
+  }
+  // Ecuadorian plate "PUE-152"
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(98, 239, 60, 14);
+  ctx.fillStyle = '#f97316';
+  ctx.fillRect(98, 239, 60, 4);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 9px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('PUE-152', 128, 249);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * White roof texture for Ejecutrans bus with authentic "PUE-152" roof identification code & panel seams.
+ */
+function createBusEjecutransRoofTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 512);
+  ctx.fillStyle = '#f4f6f8';
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Subtle roof metal panel seams
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.25)';
+  ctx.lineWidth = 3;
+  for (let y = 48; y < 512; y += 72) {
+    ctx.beginPath();
+    ctx.moveTo(12, y);
+    ctx.lineTo(244, y);
+    ctx.stroke();
+  }
+  // Silver front aerodynamic brow & emergency roof hatch
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(0, 0, 256, 46);
+  ctx.strokeStyle = '#64748b';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(72, 344, 112, 84);
+
+  // Authentic roof registration code "PUE-152" visible from elevated / panoramic views!
+  ctx.save();
+  ctx.translate(128, 228);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#334155';
+  ctx.font = '800 44px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('PUE-152', 0, 0);
+  ctx.restore();
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * GTA V-style high-density alpha-cutout tropical foliage branch/leaf cluster texture.
+ * Transparent background with dozens of layered pointed Chocó-Andino leaves, midribs,
+ * shadowed interior foliage, and warm sunlit tips (used with alphaTest: 0.42 & DoubleSide).
+ */
+function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+
+  // Radiating dark woody twigs anchoring the branch cluster
+  ctx.strokeStyle = '#3e2c1e';
+  ctx.lineCap = 'round';
+  for (let b = 0; b < 7; b++) {
+    const a = (b / 7) * Math.PI * 2 + 0.3;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(128, 132);
+    ctx.quadraticCurveTo(
+      128 + Math.cos(a + 0.25) * 44,
+      132 + Math.sin(a + 0.25) * 44,
+      128 + Math.cos(a) * 92,
+      132 + Math.sin(a) * 92,
+    );
+    ctx.stroke();
+  }
+
+  // Draw 95 overlapping individual pointed tropical leaflets from dark inner shadow to sunlit outer rim
+  const leafColors = [
+    '#143318',
+    '#1b4620',
+    '#235a26',
+    '#2d6f2c',
+    '#398332',
+    '#4c9838',
+    '#66ab3e',
+  ];
+
+  for (let i = 0; i < 98; i++) {
+    const radial = Math.sqrt(hashSeed(i * 4.7 + 0.2)) * 96;
+    const angle = hashSeed(i * 9.3 + 1.4) * Math.PI * 2;
+    const lx = 128 + Math.cos(angle) * radial;
+    const ly = 128 + Math.sin(angle) * radial;
+    const leafLen = 18 + hashSeed(i * 6.1 + 2.7) * 20;
+    const leafWid = 7 + hashSeed(i * 8.9 + 3.1) * 7;
+    const rot = angle + (hashSeed(i * 11.3) - 0.5) * 1.1;
+
+    // Brighter sunlit leaves toward top/outer edges, deeper shadow leaves toward core
+    const depthFrac = Math.min(1, Math.max(0, radial / 102 + (128 - ly) / 280 + 0.15));
+    const colIdx = Math.min(
+      leafColors.length - 1,
+      Math.max(0, Math.floor(depthFrac * (leafColors.length - 1) + hashSeed(i * 3.1) * 1.2)),
+    );
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(rot);
+    ctx.fillStyle = leafColors[colIdx];
+    ctx.beginPath();
+    ctx.moveTo(-leafLen * 0.45, 0);
+    ctx.quadraticCurveTo(0, -leafWid, leafLen * 0.55, 0);
+    ctx.quadraticCurveTo(0, leafWid, -leafLen * 0.45, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp sunlit leaf midrib vein for micro-detail
+    ctx.strokeStyle = 'rgba(180, 224, 128, 0.22)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-leafLen * 0.35, 0);
+    ctx.lineTo(leafLen * 0.42, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAniso);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Deeply fissured humid tropical hardwood bark + matching linear bump map.
+ */
+function createTreeBarkTextures(maxAniso: number): [THREE.CanvasTexture, THREE.CanvasTexture] {
+  const [c, ctx] = makeCanvas(256, 256);
+  const [b, bctx] = makeCanvas(256, 256);
+
+  ctx.fillStyle = '#4c382a';
+  ctx.fillRect(0, 0, 256, 256);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, 256, 256);
+
+  // Vertical bark ridges, dark fissures & tropical lichen/moss flecks
+  for (let i = 0; i < 240; i++) {
+    const x = hashSeed(i * 5.3) * 256;
+    const y = hashSeed(i * 9.7) * 256;
+    const w = 2 + hashSeed(i * 3.1) * 7;
+    const h = 24 + hashSeed(i * 7.9) * 84;
+    const isDark = i % 2 === 0;
+    ctx.fillStyle = isDark ? 'rgba(28, 18, 12, 0.55)' : 'rgba(116, 94, 72, 0.35)';
+    ctx.fillRect(x, y, w, h);
+
+    bctx.fillStyle = isDark ? '#303030' : '#d2d2d2';
+    bctx.fillRect(x, y, w, h);
+  }
+  for (let m = 0; m < 65; m++) {
+    const mx = hashSeed(m * 13.7 + 2) * 256;
+    const my = hashSeed(m * 19.1 + 4) * 256;
+    ctx.fillStyle = 'rgba(66, 98, 48, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(mx, my, 4 + hashSeed(m * 4.3) * 7, 3 + hashSeed(m * 6.7) * 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return [
+    finalizeTexture(c, maxAniso, true, 1, 2, true),
+    finalizeTexture(b, maxAniso, false, 1, 2, true),
+  ];
+}
+
+/**
+ * Weathered tropical poured concrete texture (bridges, retaining walls, municipal plinths).
+ */
+function createWeatheredConcreteTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#c8cdd3';
+  ctx.fillRect(0, 0, 256, 256);
+
+  for (let i = 0; i < 1100; i++) {
+    const shade = 158 + Math.floor(hashSeed(i * 4.7) * 62);
+    ctx.fillStyle = `rgba(${shade}, ${shade + 1}, ${shade + 3}, 0.32)`;
+    ctx.fillRect(hashSeed(i * 2.9) * 256, hashSeed(i * 6.3) * 256, 3 + hashSeed(i) * 5, 3 + hashSeed(i * 8.1) * 5);
+  }
+  // Subtle humid rain-runoff streaks & formwork seams
+  for (let s = 0; s < 24; s++) {
+    const sx = hashSeed(s * 17.3) * 256;
+    const g = ctx.createLinearGradient(sx, 0, sx, 160);
+    g.addColorStop(0, 'rgba(64, 72, 78, 0.22)');
+    g.addColorStop(1, 'rgba(64, 72, 78, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx, 0, 4 + hashSeed(s * 3.7) * 6, 160);
+  }
+  ctx.strokeStyle = 'rgba(82, 90, 98, 0.22)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, 254, 126);
+  ctx.strokeRect(1, 128, 254, 126);
+
+  return finalizeTexture(c, maxAniso, true, 2, 2, true);
+}
+
+/**
+ * Wet dark Andean volcanic basalt & mossy river-stone texture for Río Pove boulders & gabions.
+ */
+function createRiverbedStoneTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#3f3d39';
+  ctx.fillRect(0, 0, 256, 256);
+
+  for (let i = 0; i < 140; i++) {
+    const x = hashSeed(i * 3.7 + 1) * 256;
+    const y = hashSeed(i * 8.1 + 2) * 256;
+    const rx = 8 + hashSeed(i * 5.3) * 18;
+    const ry = 6 + hashSeed(i * 6.9) * 14;
+    const shade = 58 + Math.floor(hashSeed(i * 11.7) * 64);
+    ctx.fillStyle = `rgb(${shade + 6}, ${shade + 2}, ${shade - 4})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, hashSeed(i * 2.1) * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(20, 22, 18, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  // Damp green riverbank moss patches
+  for (let m = 0; m < 45; m++) {
+    ctx.fillStyle = 'rgba(54, 88, 38, 0.34)';
+    ctx.beginPath();
+    ctx.arc(hashSeed(m * 14.3) * 256, hashSeed(m * 19.7) * 256, 5 + hashSeed(m * 5.1) * 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return finalizeTexture(c, maxAniso, true, 2, 2, true);
 }
 
 function createFallbackGroundTexture(): THREE.CanvasTexture {
@@ -1560,6 +2063,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const zebraCrosswalk = createZebraCrosswalkTexture(maxAnisotropy);
   const plazaPaver = createPlazaPaverTexture(maxAnisotropy);
   const busLivery = createBusLiveryTexture(maxAnisotropy);
+  const busEjecutransSide = createBusEjecutransSideTexture(maxAnisotropy);
+  const busEjecutransFront = createBusEjecutransFrontTexture(maxAnisotropy);
+  const busEjecutransRoof = createBusEjecutransRoofTexture(maxAnisotropy);
+  const foliageCanopyAlpha = createFoliageCanopyAlphaTexture(maxAnisotropy);
+  const [treeBark, treeBarkBump] = createTreeBarkTextures(maxAnisotropy);
+  const concreteWeathered = createWeatheredConcreteTexture(maxAnisotropy);
+  const riverbedStone = createRiverbedStoneTexture(maxAnisotropy);
   const sunGlow = createSunGlowTexture();
   const cloudPuffSoft = createCloudPuffSoftTexture();
   const valleyGround = createValleyGroundTexture(maxAnisotropy);
@@ -1600,6 +2110,14 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     zebraCrosswalk,
     plazaPaver,
     busLivery,
+    busEjecutransSide,
+    busEjecutransFront,
+    busEjecutransRoof,
+    foliageCanopyAlpha,
+    treeBark,
+    treeBarkBump,
+    concreteWeathered,
+    riverbedStone,
     sunGlow,
     cloudPuffSoft,
     valleyGround,
@@ -1641,6 +2159,14 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     zebraCrosswalk,
     plazaPaver,
     busLivery,
+    busEjecutransSide,
+    busEjecutransFront,
+    busEjecutransRoof,
+    foliageCanopyAlpha,
+    treeBark,
+    treeBarkBump,
+    concreteWeathered,
+    riverbedStone,
     sunGlow,
     cloudPuffSoft,
     valleyGround,
