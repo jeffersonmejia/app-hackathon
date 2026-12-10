@@ -65,7 +65,8 @@ export const ZARACAY_DEFAULT_POINT = {
   lon: -79.16665,
 };
 
-// Real Copernicus DEM 24x24 elevation grid (meters above sea level) aligned 1:1 with zoom-18 ortho tiles
+// Offline demo fallback only. The normal app fetches its georeferenced elevations from Open-Meteo.
+// These legacy values are not source-verified and must not be presented as measured terrain data.
 export const DEM_BASE_ROWS = 24;
 export const DEM_BASE_COLS = 24;
 

@@ -7,6 +7,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   CACHED_WEATHER_FORECAST,
   CORRIDOR_CENTER,
+  CORRIDOR_BOUNDS,
   type WeatherDayForecast,
 } from './src/data/santoDomingoData.ts';
 import { classifyInamhiLitoral } from './src/sim/inamhi.ts';
@@ -15,6 +16,62 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
+
+const DEM_ROWS = 24;
+const DEM_COLS = 24;
+let elevationGridPromise: Promise<number[]> | null = null;
+
+async function fetchElevationGrid(): Promise<number[]> {
+  if (!elevationGridPromise) {
+    elevationGridPromise = (async () => {
+      const points: { lat: number; lon: number }[] = [];
+      for (let row = 0; row < DEM_ROWS; row++) {
+        const lat =
+          CORRIDOR_BOUNDS.latMax -
+          (row / (DEM_ROWS - 1)) * (CORRIDOR_BOUNDS.latMax - CORRIDOR_BOUNDS.latMin);
+        for (let col = 0; col < DEM_COLS; col++) {
+          const lon =
+            CORRIDOR_BOUNDS.lonMin +
+            (col / (DEM_COLS - 1)) * (CORRIDOR_BOUNDS.lonMax - CORRIDOR_BOUNDS.lonMin);
+          points.push({ lat, lon });
+        }
+      }
+
+      const elevations: number[] = [];
+      for (let offset = 0; offset < points.length; offset += 40) {
+        const batch = points.slice(offset, offset + 40);
+        const params = new URLSearchParams({
+          latitude: batch.map((point) => point.lat.toFixed(7)).join(','),
+          longitude: batch.map((point) => point.lon.toFixed(7)).join(','),
+        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const response = await fetch(`https://api.open-meteo.com/v1/elevation?${params}`, {
+            signal: controller.signal,
+          });
+          if (!response.ok) throw new Error(`Elevation API status ${response.status}`);
+          const payload = (await response.json()) as { elevation?: number[] };
+          if (
+            !Array.isArray(payload.elevation) ||
+            payload.elevation.length !== batch.length ||
+            payload.elevation.some((value) => !Number.isFinite(value))
+          ) {
+            throw new Error('Invalid elevation response');
+          }
+          elevations.push(...payload.elevation);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return elevations;
+    })().catch((error) => {
+      elevationGridPromise = null;
+      throw error;
+    });
+  }
+  return elevationGridPromise;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -117,6 +174,24 @@ async function startServer() {
       corridor: 'Santo Domingo, Río Pove',
       updatedAt: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/elevation', async (_req: Request, res: Response) => {
+    try {
+      const elevations = await fetchElevationGrid();
+      res.json({
+        rows: DEM_ROWS,
+        cols: DEM_COLS,
+        elevations,
+        dataset: 'Copernicus DEM GLO-90 (2021 release)',
+        resolutionMeters: 90,
+        verticalUnits: 'meters above sea level',
+        attribution: 'Elevation data: Copernicus DEM via Open-Meteo Elevation API',
+        sourceUrl: 'https://open-meteo.com/en/docs/elevation-api',
+      });
+    } catch {
+      res.status(503).json({ error: 'No se pudo obtener el modelo de elevación Copernicus.' });
+    }
   });
 
   app.post('/api/evacuation-plan', async (req: Request, res: Response) => {

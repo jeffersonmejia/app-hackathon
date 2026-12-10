@@ -32,7 +32,10 @@ type WeatherDayWithInamhi = WeatherDayForecast & {
 };
 
 export default function App() {
-  const terrain = useMemo(() => buildSantoDomingoTerrain(), []);
+  const [terrain, setTerrain] = useState(() => buildSantoDomingoTerrain());
+  const [elevationStatus, setElevationStatus] = useState<'loading' | 'copernicus' | 'offline'>(
+    'loading',
+  );
 
   const [conditions, setConditions] = useState<SimulationConditions>(
     SCENARIO_PRESETS.normal.conditions,
@@ -105,6 +108,37 @@ export default function App() {
       )
       .catch(() => {
         // Keep pre-cached forecast silently
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/elevation')
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Elevation fetch failed'))))
+      .then((data: { rows?: number; cols?: number; elevations?: number[] }) => {
+        if (
+          !active ||
+          data.rows !== 24 ||
+          data.cols !== 24 ||
+          !Array.isArray(data.elevations) ||
+          data.elevations.length !== 24 * 24 ||
+          data.elevations.some((value) => !Number.isFinite(value))
+        ) {
+          if (active) setElevationStatus('offline');
+          return;
+        }
+        setTerrain(
+          buildSantoDomingoTerrain(
+            data as { rows: number; cols: number; elevations: number[] },
+          ),
+        );
+        setElevationStatus('copernicus');
+      })
+      .catch(() => {
+        if (active) setElevationStatus('offline');
       });
     return () => {
       active = false;
@@ -413,6 +447,25 @@ export default function App() {
           audioRef.current?.triggerThunderStrike(intensity, delaySec);
         }}
       />
+
+      <div className="absolute left-1/2 top-3 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/75 px-3 py-1.5 text-[10px] font-medium text-white/85 shadow-lg backdrop-blur-md sm:text-xs">
+        {elevationStatus === 'loading'
+          ? 'Cargando elevación Copernicus…'
+          : elevationStatus === 'copernicus'
+            ? `Altitud: Copernicus GLO-90 · 90 m · vía Open-Meteo · ${terrain.minElevation.toFixed(0)}–${terrain.maxElevation.toFixed(0)} m s. n. m.`
+            : 'Altitud aproximada de demostración · sin conexión'}
+        {elevationStatus === 'copernicus' && (
+          <a
+            className="ml-2 text-cyan-300 underline underline-offset-2"
+            href="https://open-meteo.com/en/docs/elevation-api"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => event.stopPropagation()}
+          >
+            fuente
+          </a>
+        )}
+      </div>
 
       <FloatingSimHud
         conditions={conditions}

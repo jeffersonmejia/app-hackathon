@@ -64,21 +64,27 @@ export function gridToLatLon(
   };
 }
 
-function sampleBaseDem(lat: number, lon: number): number {
+function sampleBaseDem(
+  lat: number,
+  lon: number,
+  baseElevations: ArrayLike<number>,
+  baseRows: number,
+  baseCols: number,
+): number {
   const rf =
     ((CORRIDOR_BOUNDS.latMax - lat) / (CORRIDOR_BOUNDS.latMax - CORRIDOR_BOUNDS.latMin)) *
-    (DEM_BASE_ROWS - 1);
+    (baseRows - 1);
   const cf =
     ((lon - CORRIDOR_BOUNDS.lonMin) / (CORRIDOR_BOUNDS.lonMax - CORRIDOR_BOUNDS.lonMin)) *
-    (DEM_BASE_COLS - 1);
-  const r0 = Math.max(0, Math.min(DEM_BASE_ROWS - 2, Math.floor(rf)));
-  const c0 = Math.max(0, Math.min(DEM_BASE_COLS - 2, Math.floor(cf)));
+    (baseCols - 1);
+  const r0 = Math.max(0, Math.min(baseRows - 2, Math.floor(rf)));
+  const c0 = Math.max(0, Math.min(baseCols - 2, Math.floor(cf)));
   const dr = rf - r0;
   const dc = cf - c0;
-  const v00 = DEM_24X24_ELEVATIONS[r0 * DEM_BASE_COLS + c0];
-  const v01 = DEM_24X24_ELEVATIONS[r0 * DEM_BASE_COLS + c0 + 1];
-  const v10 = DEM_24X24_ELEVATIONS[(r0 + 1) * DEM_BASE_COLS + c0];
-  const v11 = DEM_24X24_ELEVATIONS[(r0 + 1) * DEM_BASE_COLS + c0 + 1];
+  const v00 = baseElevations[r0 * baseCols + c0];
+  const v01 = baseElevations[r0 * baseCols + c0 + 1];
+  const v10 = baseElevations[(r0 + 1) * baseCols + c0];
+  const v11 = baseElevations[(r0 + 1) * baseCols + c0 + 1];
   return (v00 * (1 - dc) + v01 * dc) * (1 - dr) + (v10 * (1 - dc) + v11 * dc) * dr;
 }
 
@@ -109,7 +115,15 @@ function riverRowAtCol(col: number, riverGridPts: [number, number][]): number {
   return riverGridPts[riverGridPts.length - 1][0];
 }
 
-export function buildSantoDomingoTerrain(): TerrainModel {
+export function buildSantoDomingoTerrain(
+  baseDem?: { rows: number; cols: number; elevations: ArrayLike<number> },
+): TerrainModel {
+  const baseRows = baseDem?.rows ?? DEM_BASE_ROWS;
+  const baseCols = baseDem?.cols ?? DEM_BASE_COLS;
+  const baseElevations = baseDem?.elevations ?? DEM_24X24_ELEVATIONS;
+  if (baseRows < 2 || baseCols < 2 || baseElevations.length !== baseRows * baseCols) {
+    throw new Error('Invalid elevation grid');
+  }
   const rows = GRID_ROWS;
   const cols = GRID_COLS;
   const total = rows * cols;
@@ -124,7 +138,7 @@ export function buildSantoDomingoTerrain(): TerrainModel {
     for (let c = 0; c < cols; c++) {
       const lon =
         CORRIDOR_BOUNDS.lonMin + (c / (cols - 1)) * (CORRIDOR_BOUNDS.lonMax - CORRIDOR_BOUNDS.lonMin);
-      elevations[r * cols + c] = sampleBaseDem(lat, lon);
+      elevations[r * cols + c] = sampleBaseDem(lat, lon, baseElevations, baseRows, baseCols);
     }
   }
 
@@ -159,14 +173,7 @@ export function buildSantoDomingoTerrain(): TerrainModel {
     for (let c = 0; c < cols; c++) {
       const idx = r * cols + c;
       const dm = distToPolyline(r, c, riverGridPts);
-      if (dm <= 0.85) {
-        riverMask[idx] = 1;
-        elevations[idx] = colBed[c];
-      } else if (dm <= 2.3) {
-        const t = (dm - 0.85) / (2.3 - 0.85);
-        const bankProfile = colBed[c] + 1.5 + t * 1.6;
-        elevations[idx] = elevations[idx] * t + Math.min(elevations[idx], bankProfile) * (1 - t);
-      }
+      if (dm <= 0.85) riverMask[idx] = 1;
     }
   }
 
@@ -300,7 +307,7 @@ export function runBathtubFloodFill(terrain: TerrainModel, deltaH: number): Floo
 }
 
 // Pre-computed cache for instant scenario switching (per 72h resilience plan)
-const scenarioCache = new Map<string, FloodSimulationResult>();
+const scenarioCache = new WeakMap<TerrainModel, Map<string, FloodSimulationResult>>();
 
 export function getScenarioFloodResult(
   terrain: TerrainModel,
@@ -308,11 +315,16 @@ export function getScenarioFloodResult(
   cacheKey?: 'normal' | 'nino_moderado' | 'nino_fuerte',
 ): FloodSimulationResult {
   if (cacheKey) {
-    const cached = scenarioCache.get(cacheKey);
+    let terrainCache = scenarioCache.get(terrain);
+    if (!terrainCache) {
+      terrainCache = new Map<string, FloodSimulationResult>();
+      scenarioCache.set(terrain, terrainCache);
+    }
+    const cached = terrainCache.get(cacheKey);
     if (cached) return cached;
     const presetDelta = computeHydrologySummary(SCENARIO_PRESETS[cacheKey].conditions).riverRiseM;
     const computed = runBathtubFloodFill(terrain, presetDelta);
-    scenarioCache.set(cacheKey, computed);
+    terrainCache.set(cacheKey, computed);
     return computed;
   }
   return runBathtubFloodFill(terrain, deltaH);

@@ -4,6 +4,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   BRIDGES,
+  CORRIDOR_BOUNDS,
+  CORRIDOR_CENTER,
   REAL_BUILDINGS,
   REAL_TREES,
   RIO_POVE_WAYPOINTS,
@@ -169,7 +171,13 @@ interface TrafficLightPoleNode {
 // 1.40:1 aspect ratio matching 1792x1280 Esri World Imagery orthophoto
 const WORLD_WIDTH = 35.0;
 const WORLD_DEPTH = 25.0;
-const ELEV_SCALE = 0.17;
+const GROUND_WIDTH_METERS =
+  (CORRIDOR_BOUNDS.lonMax - CORRIDOR_BOUNDS.lonMin) *
+  111_320 *
+  Math.cos((CORRIDOR_CENTER.lat * Math.PI) / 180);
+// World X already maps the corridor to its geographic width; using the same factor in Y
+// removes the former 5x vertical exaggeration and keeps water depths in real meters too.
+const ELEV_SCALE = WORLD_WIDTH / GROUND_WIDTH_METERS;
 const TERRAIN_SEGMENTS = 95;
 const WATER_SEGMENTS_X = 127;
 const WATER_SEGMENTS_Z = 95;
