@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CACHED_WEATHER_FORECAST,
+  LiveCurrentWeather,
   SHELTERS,
   WeatherDayForecast,
   ZARACAY_DEFAULT_POINT,
@@ -63,8 +64,11 @@ export default function App() {
       inamhi: classifyInamhiLitoral(d.precipitationMm),
     })),
   );
+  const [liveWeather, setLiveWeather] = useState<LiveCurrentWeather | null>(null);
+  const [useLiveWeatherAtmo, setUseLiveWeatherAtmo] = useState(true);
   const [weatherSource, setWeatherSource] = useState<'live' | 'cache'>('cache');
-  const [selectedWeatherDayIdx, setSelectedWeatherDayIdx] = useState<number | null>(null);
+  const [selectedWeatherDayIdx, setSelectedWeatherDayIdx] = useState<number | null>(0);
+  const userOverrodeWeatherRef = useRef(false);
 
   const defaultCell = useMemo(
     () => latLonToGrid(ZARACAY_DEFAULT_POINT.lat, ZARACAY_DEFAULT_POINT.lon, terrain.bounds),
@@ -99,11 +103,35 @@ export default function App() {
       .then(
         (data: {
           source?: 'live' | 'cache';
+          current?: LiveCurrentWeather;
           days?: WeatherDayWithInamhi[];
         }) => {
           if (!active || !data.days || data.days.length === 0) return;
           setWeatherDays(data.days);
           setWeatherSource(data.source ?? 'cache');
+          if (data.current) {
+            setLiveWeather(data.current);
+          }
+
+          // Apply today's actual live Santo Domingo weather immediately on load unless the user already picked a preset
+          if (!userOverrodeWeatherRef.current) {
+            const today = data.days[0];
+            const liveRainMmHr = data.current?.precipitationMmHr ?? 0;
+            const effectiveRain24h =
+              liveRainMmHr >= 0.2
+                ? Math.max(today.precipitationMm, Math.min(85, 16 + liveRainMmHr * 6))
+                : today.precipitationMm;
+            const liveTodayConditions = buildConditionsFromWeatherDay(
+              effectiveRain24h,
+              today.soilMoisturePct,
+              12,
+              14,
+            );
+            setConditions(liveTodayConditions);
+            setTargetConditions(liveTodayConditions);
+            setSelectedWeatherDayIdx(0);
+            setUseLiveWeatherAtmo(true);
+          }
         },
       )
       .catch(() => {
@@ -220,6 +248,8 @@ export default function App() {
   };
 
   const handleSelectScenario = (id: Exclude<ScenarioId, 'inamhi_vivo'>) => {
+    userOverrodeWeatherRef.current = true;
+    setUseLiveWeatherAtmo(false);
     const nextTarget = SCENARIO_PRESETS[id].conditions;
     setTargetConditions(nextTarget);
     setConditions((prev) => ({ ...prev, scenarioId: id }));
@@ -231,9 +261,15 @@ export default function App() {
   const handleSelectWeatherDay = (dayIdx: number) => {
     const day = weatherDays[dayIdx];
     if (!day) return;
+    userOverrodeWeatherRef.current = true;
+    setUseLiveWeatherAtmo(dayIdx === 0 && Boolean(liveWeather));
     setSelectedWeatherDayIdx(dayIdx);
+    const liveRainBoost =
+      dayIdx === 0 && liveWeather && liveWeather.precipitationMmHr >= 0.2
+        ? Math.max(day.precipitationMm, Math.min(85, 16 + liveWeather.precipitationMmHr * 6))
+        : day.precipitationMm;
     const nextTarget = buildConditionsFromWeatherDay(
-      day.precipitationMm,
+      liveRainBoost,
       day.soilMoisturePct,
       targetConditions.culvertBlockagePct,
       targetConditions.upstreamInflowPct,
@@ -245,6 +281,7 @@ export default function App() {
   };
 
   const handleUpdateConditions = (patch: Partial<SimulationConditions>) => {
+    userOverrodeWeatherRef.current = true;
     setConditions((prev) => {
       const merged = { ...prev, ...patch };
       setTargetConditions(merged);
@@ -421,6 +458,8 @@ export default function App() {
         flood={flood}
         riverRiseM={hydrology.riverRiseM}
         rain24hMm={conditions.rain24hMm}
+        liveWeather={liveWeather}
+        useLiveWeatherAtmo={useLiveWeatherAtmo}
         shelters={SHELTERS}
         selectedPoint={selectedPoint}
         route={route}
@@ -448,12 +487,12 @@ export default function App() {
         }}
       />
 
-      <div className="absolute left-1/2 top-3 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/75 px-3 py-1.5 text-[10px] font-medium text-white/85 shadow-lg backdrop-blur-md sm:text-xs">
+      <div className="hidden lg:flex items-center absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-slate-950/85 px-3 py-1.5 text-[11px] font-medium text-white/85 shadow-sm whitespace-nowrap">
         {elevationStatus === 'loading'
           ? 'Cargando elevación Copernicus…'
           : elevationStatus === 'copernicus'
-            ? `Altitud: Copernicus GLO-90 · 90 m · vía Open-Meteo · ${terrain.minElevation.toFixed(0)}–${terrain.maxElevation.toFixed(0)} m s. n. m.`
-            : 'Altitud aproximada de demostración · sin conexión'}
+            ? `Copernicus GLO-90 · ${terrain.minElevation.toFixed(0)}–${terrain.maxElevation.toFixed(0)} m s. n. m.`
+            : 'Altitud aproximada · sin conexión'}
         {elevationStatus === 'copernicus' && (
           <a
             className="ml-2 text-cyan-300 underline underline-offset-2"
@@ -473,6 +512,8 @@ export default function App() {
         hydrology={hydrology}
         flood={flood}
         weatherDays={weatherDays}
+        liveWeather={liveWeather}
+        useLiveWeatherAtmo={useLiveWeatherAtmo}
         selectedWeatherDayIdx={selectedWeatherDayIdx}
         isDefaultPoint={isDefaultPoint}
         selectedPoint={selectedPoint}

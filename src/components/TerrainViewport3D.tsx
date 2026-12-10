@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   BRIDGES,
   CORRIDOR_BOUNDS,
   CORRIDOR_CENTER,
+  LiveCurrentWeather,
   REAL_BUILDINGS,
   REAL_TREES,
   RIO_POVE_WAYPOINTS,
@@ -49,12 +54,22 @@ import {
   buildStreetVendorGroup,
   buildTrafficLightGroup,
   buildTropicalPalmGroup,
+  createBuildingTrimGeometry,
   createGabledRoofGeometry,
+  createGrassTuftGeometry,
   createLeafyFoliageClusterGeometry,
+  createOrganicTreeTrunkGeometry,
   createRealisticPedestrianRig,
   createRealisticVehicleRig,
   createTropicalBushClusterGeometry,
 } from '../sim/proceduralModels';
+import {
+  FILMIC_COLOR_GRADE_SHADER,
+  WeatherLightingInput,
+  buildDistantAndeanHillsRing,
+  buildTropicalSkyEnvironment,
+  computeFilmicLightingPreset,
+} from '../sim/realisticEnv';
 import { buildDetailedRoadNetworkGroup } from '../sim/roadNetworkBuilder';
 import {
   BridgeDeckSpan,
@@ -72,6 +87,8 @@ import {
   createOBB,
   filterBuildingsOutsideCorridors,
   getOBBCorners,
+  isPointInsideAnyObstacle,
+  pointToSegmentDistanceXZ,
   resolveNonCollidingPosition,
 } from '../sim/collisionGuard';
 import {
@@ -96,6 +113,8 @@ interface TerrainViewport3DProps {
   flood: FloodSimulationResult;
   riverRiseM: number;
   rain24hMm: number;
+  liveWeather?: LiveCurrentWeather | null;
+  useLiveWeatherAtmo?: boolean;
   shelters: ShelterPoint[];
   selectedPoint: { row: number; col: number; label: string };
   route: EvacuationRouteResult;
@@ -183,6 +202,7 @@ const WATER_SEGMENTS_X = 127;
 const WATER_SEGMENTS_Z = 95;
 const BOULDER_COUNT = 165;
 const RIPARIAN_BUSH_COUNT = 260;
+const GRASS_TUFT_MAX_COUNT = 5600;
 const CLOUD_CLUSTER_COUNT = 22;
 const PUFFS_PER_CLOUD = 4;
 const RAIN_COUNT = 2200;
@@ -193,7 +213,7 @@ const CAMERA_PRESETS: Record<
   CameraPresetId,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
-  panoramica: { pos: [0, 14.5, 22.5], target: [0, 1.3, -0.5] },
+  panoramica: { pos: [0, 8.2, 23.2], target: [0, 1.85, -3.5] },
   zaracay: { pos: [-10.25, 5.85, -0.25], target: [-13.45, 4.05, -0.88] },
   municipio: { pos: [-12.65, 5.6, 0.55], target: [-9.35, 4.35, -0.85] },
   puente: { pos: [2.2, 6.4, 10.2], target: [0.3, 1.5, 0.8] },
@@ -209,8 +229,6 @@ const _curveTan = new THREE.Vector3();
 const _lateralDir = new THREE.Vector3();
 const _projVec = new THREE.Vector3();
 const _sunDir = new THREE.Vector3();
-const _fogDay = new THREE.Color(0xcde2f3);
-const _fogRain = new THREE.Color(0x7c8a98);
 const _cloudDayCrown = new THREE.Color(0xfffdf8);
 const _cloudDayBase = new THREE.Color(0xd5e3f2);
 const _cloudStormCrown = new THREE.Color(0x64748b);
@@ -423,6 +441,8 @@ export function TerrainViewport3D({
   flood,
   riverRiseM,
   rain24hMm,
+  liveWeather = null,
+  useLiveWeatherAtmo = false,
   shelters,
   selectedPoint,
   route,
@@ -456,6 +476,8 @@ export function TerrainViewport3D({
     flood,
     riverRiseM,
     rain24hMm,
+    liveWeather,
+    useLiveWeatherAtmo,
     shelters,
     selectedPoint,
     route,
@@ -466,6 +488,8 @@ export function TerrainViewport3D({
     flood,
     riverRiseM,
     rain24hMm,
+    liveWeather,
+    useLiveWeatherAtmo,
     shelters,
     selectedPoint,
     route,
@@ -479,6 +503,7 @@ export function TerrainViewport3D({
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
+    let disposed = false;
 
     const isSoftwareGl = (() => {
       try {
@@ -508,7 +533,7 @@ export function TerrainViewport3D({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.94;
+    renderer.toneMappingExposure = 1.0;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -525,12 +550,13 @@ export function TerrainViewport3D({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xcde2f3);
-    const sceneFog = new THREE.FogExp2(0xcde2f3, 0.0055);
+    const sceneFog = new THREE.FogExp2(0xcde2f3, 0.0052);
     scene.fog = sceneFog;
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // Authentic outdoor tropical Sky + Sun + Andean Horizon + Chocó Earth Bounce PMREM IBL
+    const skyEnv = buildTropicalSkyEnvironment(renderer);
+    scene.environment = skyEnv.texture;
+    scene.environmentIntensity = 0.50;
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const textures = createZaracayTextureBundle(maxAniso);
@@ -551,16 +577,19 @@ export function TerrainViewport3D({
     controls.maxDistance = 42;
     controls.update();
 
-    // Atmospheric Tropical Sky Dome with Rayleigh + Mie Scattering & Radiant Sun
+    // Physically-inspired Atmospheric Tropical Sky Dome (Rayleigh + Mie Solar Scattering, Sunset & Night Stars)
     const skyUniforms = {
-      uTopColor: { value: new THREE.Color(0x1b63ba) },
-      uMidColor: { value: new THREE.Color(0x5ea6e8) },
-      uHorizonColor: { value: new THREE.Color(0xd7ecfc) },
-      uSunDir: { value: new THREE.Vector3(0.2, 0.25, -0.94).normalize() },
-      uSunVis: { value: 1.0 },
+      uTopColor: { value: new THREE.Color(0x1b56a6) },
+      uMidColor: { value: new THREE.Color(0x5292d4) },
+      uHorizonColor: { value: new THREE.Color(0xd4e7f7) },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.62, -0.64).normalize() },
+      uSunVis: { value: 0.9 },
+      uSunsetMix: { value: 0.0 },
+      uNightMix: { value: 0.0 },
+      uCloudCover: { value: 0.25 },
       uFlash: { value: 0.0 },
     };
-    const skyGeo = new THREE.SphereGeometry(280, 36, 22);
+    const skyGeo = new THREE.SphereGeometry(280, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
       uniforms: skyUniforms,
       side: THREE.BackSide,
@@ -579,23 +608,58 @@ export function TerrainViewport3D({
         uniform vec3 uHorizonColor;
         uniform vec3 uSunDir;
         uniform float uSunVis;
+        uniform float uSunsetMix;
+        uniform float uNightMix;
+        uniform float uCloudCover;
         uniform float uFlash;
         varying vec3 vWorldDir;
+
+        float skyStarHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y, 0.0, 1.0);
-          vec3 lowerSky = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
-          vec3 skyCol = mix(lowerSky, uTopColor, smoothstep(0.18, 0.85, h));
-          // Subtle warm Andean horizon haze
-          float hazeBand = exp(-h * 9.5) * 0.16 * uSunVis;
-          skyCol += vec3(1.0, 0.94, 0.82) * hazeBand;
-          // Mie atmospheric forward-scattering aureole + solar core
-          float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-          skyCol += vec3(1.0, 0.88, 0.65) * pow(sunAmt, 5.0) * 0.26 * uSunVis;
-          skyCol += vec3(1.0, 0.94, 0.78) * pow(sunAmt, 24.0) * 0.55 * uSunVis;
-          skyCol += vec3(1.0, 0.99, 0.92) * smoothstep(0.9955, 0.9992, sunAmt) * 1.45 * uSunVis;
+          vec3 lowerSky = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.26, h));
+          vec3 skyCol = mix(lowerSky, uTopColor, smoothstep(0.16, 0.82, h));
+
+          vec3 sDir = normalize(uSunDir);
+          float sunAmt = max(dot(dir, sDir), 0.0);
+
+          // Atmospheric Mie forward scattering + warm equatorial horizon band (natural golden-hour scatter)
+          float horizonBand = exp(-h * 8.5);
+          vec3 horizonWarm = mix(vec3(0.98, 0.94, 0.86), vec3(1.0, 0.56, 0.28), uSunsetMix);
+          skyCol += horizonWarm * horizonBand * (0.10 + uSunsetMix * 0.26) * (1.0 - uNightMix) * (1.0 - uCloudCover * 0.55);
+
+          // Soft wide atmospheric corona around the sun (never a fake flat giant circle)
+          vec3 coronaCol = mix(vec3(1.0, 0.92, 0.76), vec3(1.0, 0.62, 0.30), uSunsetMix);
+          skyCol += coronaCol * pow(sunAmt, 8.0) * 0.18 * uSunVis;
+          skyCol += mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.78, 0.48), uSunsetMix) * pow(sunAmt, 64.0) * 0.42 * uSunVis;
+
+          // Crisp physically-sized limb-darkened solar disc (~0.55 deg angular radius)
+          float discEdge = smoothstep(0.99925, 0.99978, sunAmt);
+          float discCore = smoothstep(0.99958, 0.99992, sunAmt);
+          vec3 sunRimCol = mix(vec3(1.0, 0.91, 0.72), vec3(1.0, 0.58, 0.24), uSunsetMix);
+          vec3 sunCoreCol = mix(vec3(1.0, 0.99, 0.94), vec3(1.0, 0.86, 0.60), uSunsetMix);
+          skyCol = mix(skyCol, sunRimCol * 1.55, discEdge * uSunVis);
+          skyCol += sunCoreCol * discCore * 1.35 * uSunVis;
+
+          // Subtle night stars & silver moon glow when dark/night in Santo Domingo
+          if (uNightMix > 0.05 && h > 0.06) {
+            vec2 starCell = floor(dir.xz / (dir.y + 0.35) * 95.0);
+            float starVal = skyStarHash(starCell);
+            float starSpark = smoothstep(0.9935, 0.9995, starVal) * smoothstep(0.08, 0.35, h);
+            skyCol += vec3(0.82, 0.88, 1.0) * starSpark * uNightMix * (1.0 - uCloudCover * 0.82) * 0.85;
+
+            vec3 moonDir = normalize(vec3(-0.35, 0.58, -0.74));
+            float moonAmt = max(dot(dir, moonDir), 0.0);
+            skyCol += vec3(0.55, 0.68, 0.88) * pow(moonAmt, 36.0) * 0.28 * uNightMix * (1.0 - uCloudCover * 0.65);
+            skyCol += vec3(0.92, 0.95, 1.0) * smoothstep(0.9991, 0.9996, moonAmt) * 0.85 * uNightMix * (1.0 - uCloudCover * 0.75);
+          }
+
           // Subtle tropical storm lightning sky glow
-          skyCol += vec3(0.75, 0.84, 0.98) * uFlash;
+          skyCol += vec3(0.72, 0.82, 0.98) * uFlash;
           gl_FragColor = vec4(skyCol, 1.0);
         }
       `,
@@ -603,49 +667,58 @@ export function TerrainViewport3D({
     const skyDomeMesh = new THREE.Mesh(skyGeo, skyMat);
     scene.add(skyDomeMesh);
 
-    const sunDiscGeo = new THREE.SphereGeometry(4.4, 24, 18);
-    const sunDiscMat = new THREE.MeshBasicMaterial({
-      color: 0xfffff0,
-      fog: false,
-      transparent: true,
-      opacity: 0.98,
-    });
-    const sunDiscMesh = new THREE.Mesh(sunDiscGeo, sunDiscMat);
-    scene.add(sunDiscMesh);
-
-    const sunGlowMat = new THREE.SpriteMaterial({
-      map: textures.sunGlow,
-      color: 0xfff3b0,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      fog: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const sunHaloSprite = new THREE.Sprite(sunGlowMat);
-    sunHaloSprite.scale.set(34, 34, 1);
-    scene.add(sunHaloSprite);
-
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, 0.95);
+    const initLightPreset = computeFilmicLightingPreset(8);
+    const hemiLight = new THREE.HemisphereLight(
+      initLightPreset.hemiSkyHex,
+      initLightPreset.hemiGroundHex,
+      initLightPreset.hemiIntensity,
+    );
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfffbeb, 1.45);
-    keyLight.position.set(22, 28, -16);
+    const keyLight = new THREE.DirectionalLight(initLightPreset.sunColorHex, initLightPreset.sunIntensity);
+    keyLight.position.set(22, 26, -14);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.width = 1024;
-      keyLight.shadow.mapSize.height = 1024;
-      keyLight.shadow.camera.left = -22;
-      keyLight.shadow.camera.right = 22;
-      keyLight.shadow.camera.top = 18;
-      keyLight.shadow.camera.bottom = -18;
-      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.mapSize.width = 2048;
+      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.camera.left = -21;
+      keyLight.shadow.camera.right = 21;
+      keyLight.shadow.camera.top = 17;
+      keyLight.shadow.camera.bottom = -17;
+      keyLight.shadow.camera.near = 6;
+      keyLight.shadow.camera.far = 92;
+      keyLight.shadow.bias = -0.00025;
+      keyLight.shadow.normalBias = 0.024;
+      keyLight.shadow.radius = 2.5;
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.38);
-    rimLight.position.set(-16, 14, 18);
+    const rimLight = new THREE.DirectionalLight(initLightPreset.rimColorHex, initLightPreset.rimIntensity);
+    rimLight.position.set(-18, 14, 18);
     scene.add(rimLight);
+
+    // GPU-only cinematic post-processing: subtle UnrealBloom (sun/headlights/traffic LEDs/glints) + Filmic Color Grading
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let colorGradePass: ShaderPass | null = null;
+    if (!isSoftwareGl) {
+      const cw = container.clientWidth || 1200;
+      const ch = container.clientHeight || 720;
+      composer = new EffectComposer(renderer);
+      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      composer.setSize(cw, ch);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(cw, ch),
+        initLightPreset.bloomStrength,
+        0.42,
+        initLightPreset.bloomThreshold,
+      );
+      composer.addPass(bloomPass);
+      colorGradePass = new ShaderPass(FILMIC_COLOR_GRADE_SHADER);
+      composer.addPass(colorGradePass);
+      composer.addPass(new OutputPass());
+    }
 
     const { rows, cols, elevations, riverMask, minElevation } = terrain;
 
@@ -722,16 +795,21 @@ export function TerrainViewport3D({
     }
     valleyGeo.computeVertexNormals();
     const valleyMat = new THREE.MeshStandardMaterial({
-      color: 0xd9e4d2,
+      color: 0xa3b39f,
       map: textures.valleyGround,
-      roughness: 0.94,
-      metalness: 0.02,
+      roughness: 0.98,
+      metalness: 0.0,
+      envMapIntensity: 0.14,
     });
     const valleyMesh = new THREE.Mesh(valleyGeo, valleyMat);
     valleyMesh.receiveShadow = !isSoftwareGl;
     scene.add(valleyMesh);
 
-    // 1. High-resolution Copernicus DEM Terrain Mesh draped with Esri World Imagery orthophoto
+    // Distant layered Cordillera Occidental & Cerro Bombolí Andean mountain silhouettes
+    const andeanHills = buildDistantAndeanHillsRing();
+    scene.add(andeanHills.group);
+
+    // 1. High-resolution Copernicus DEM Terrain Mesh draped with Esri World Imagery + procedural tropical grass turf shader
     const terrainGeo = new THREE.PlaneGeometry(
       WORLD_WIDTH,
       WORLD_DEPTH,
@@ -753,12 +831,90 @@ export function TerrainViewport3D({
     }
     terrainGeo.computeVertexNormals();
 
+    const terrainUniforms = {
+      uWetness: { value: 0.0 },
+      uGrassTurfTex: { value: textures.grassTurf },
+    };
     const terrainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.fallbackGround,
-      roughness: 0.9,
-      metalness: 0.02,
+      roughness: 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
     });
+    terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWetness = terrainUniforms.uWetness;
+      shader.uniforms.uGrassTurfTex = terrainUniforms.uGrassTurfTex;
+      shader.vertexShader =
+        `
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNorm;
+        ` + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vTerrainWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+        `,
+      );
+      shader.fragmentShader =
+        `
+        uniform float uWetness;
+        uniform sampler2D uGrassTurfTex;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNorm;
+        float tHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float tNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(tHash(i), tHash(i + vec2(1.0, 0.0)), u.x),
+            mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        ` + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `
+        #include <color_fragment>
+        // High-frequency world-space organic micro-grain eliminates close-up orthophoto softness
+        float gFine = tNoise(vTerrainWorldPos.xz * 7.5) * 0.6 + tNoise(vTerrainWorldPos.xz * 21.0) * 0.4;
+        float gPatch = tNoise(vTerrainWorldPos.xz * 1.15);
+
+        // Replace flat satellite-map green areas with crisp multi-blade tropical grass turf texture
+        float greenExcess = diffuseColor.g - max(diffuseColor.r, diffuseColor.b);
+        float greenLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        float grassZone = smoothstep(0.014, 0.075, greenExcess) * smoothstep(0.05, 0.18, greenLum) * (1.0 - smoothstep(0.58, 0.78, greenLum));
+        vec3 turfSampleA = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 1.35).rgb;
+        vec3 turfSampleB = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 0.48 + vec2(0.37, 0.19)).rgb;
+        vec3 richTurf = mix(turfSampleA, turfSampleB, 0.35 + gPatch * 0.25) * mix(0.86, 1.12, gFine);
+        diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.92, 1.07, gFine), richTurf, grassZone * 0.76);
+
+        // Steep riverbank/hillside rocky-mossy volcanic soil accent
+        float slopeAmt = clamp(1.0 - vTerrainWorldNorm.y, 0.0, 1.0);
+        float cliffMask = smoothstep(0.08, 0.34, slopeAmt);
+        vec3 rockMoss = mix(vec3(0.22, 0.24, 0.20), vec3(0.16, 0.26, 0.14), gFine);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rockMoss, cliffMask * 0.55);
+
+        // Subtle wet-earth darkening during tropical rain & storms
+        diffuseColor.rgb *= mix(1.0, 0.80, uWetness * (0.45 + 0.55 * gFine));
+        `,
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `
+        #include <roughnessmap_fragment>
+        float gWet = tNoise(vTerrainWorldPos.xz * 4.2);
+        // Keep terrain naturally matte even when rain-dampened (never shiny plastic)
+        roughnessFactor = clamp(roughnessFactor - uWetness * (0.20 + 0.14 * gWet), 0.58, 0.98);
+        `,
+      );
+    };
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
     terrainMesh.receiveShadow = !isSoftwareGl;
     scene.add(terrainMesh);
@@ -1037,26 +1193,41 @@ export function TerrainViewport3D({
     const wallCommMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.facadeCommercial,
-      bumpMap: textures.facadeBump,
-      bumpScale: 0.018,
-      roughness: 0.78,
-      metalness: 0.04,
+      normalMap: textures.facadeNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: textures.facadeRoughness,
+      emissive: new THREE.Color(0xffd79a),
+      emissiveMap: textures.facadeEmissive,
+      emissiveIntensity: 0.0,
+      roughness: 0.96,
+      metalness: 0.02,
+      envMapIntensity: 0.34,
     });
     const wallResMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.facadeResidential,
-      bumpMap: textures.facadeBump,
-      bumpScale: 0.016,
-      roughness: 0.84,
-      metalness: 0.03,
+      normalMap: textures.facadeNormal,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      roughnessMap: textures.facadeRoughness,
+      emissive: new THREE.Color(0xffd28a),
+      emissiveMap: textures.facadeEmissive,
+      emissiveIntensity: 0.0,
+      roughness: 0.98,
+      metalness: 0.0,
+      envMapIntensity: 0.24,
     });
     const wallModMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.facadeModernGlass,
-      bumpMap: textures.facadeBump,
-      bumpScale: 0.016,
-      roughness: 0.44,
-      metalness: 0.22,
+      normalMap: textures.facadeNormal,
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      roughnessMap: textures.facadeRoughness,
+      emissive: new THREE.Color(0xffe4b5),
+      emissiveMap: textures.facadeEmissive,
+      emissiveIntensity: 0.0,
+      roughness: 0.74,
+      metalness: 0.14,
+      envMapIntensity: 0.55,
     });
 
     const populateWallInstanced = (
@@ -1087,13 +1258,76 @@ export function TerrainViewport3D({
     const wallsModMesh = populateWallInstanced(modernBuildings, wallModMat);
     scene.add(wallsCommMesh, wallsResMesh, wallsModMesh);
 
+    // Architectural cornice bands & cantilevered mid-floor balcony ledges breaking up boxy silhouettes
+    const multiStoryBuildings = buildingMeta.filter((b) => b.floors >= 2);
+    const buildingTrimGeo = createBuildingTrimGeometry();
+    const buildingTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xd9d4c8,
+      map: textures.concreteWeathered,
+      normalMap: textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughness: 0.94,
+      metalness: 0.0,
+      envMapIntensity: 0.2,
+    });
+    const buildingTrimMesh = new THREE.InstancedMesh(
+      buildingTrimGeo,
+      buildingTrimMat,
+      Math.max(1, multiStoryBuildings.length),
+    );
+    buildingTrimMesh.castShadow = !isSoftwareGl;
+    buildingTrimMesh.receiveShadow = !isSoftwareGl;
+    for (let i = 0; i < multiStoryBuildings.length; i++) {
+      const b = multiStoryBuildings[i];
+      _dummy.position.set(b.x, b.wallBaseY + b.wallH * 0.5, b.z);
+      _dummy.rotation.set(0, b.yawRad, 0);
+      _dummy.scale.set(b.widthScale, b.wallH, b.depthScale);
+      _dummy.updateMatrix();
+      buildingTrimMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    buildingTrimMesh.instanceMatrix.needsUpdate = true;
+    buildingTrimMesh.computeBoundingSphere();
+    scene.add(buildingTrimMesh);
+
+    // Soft radial ambient-occlusion contact shadows grounding every house onto the terrain
+    const contactShadowGeo = new THREE.PlaneGeometry(1, 1);
+    contactShadowGeo.rotateX(-Math.PI / 2);
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadowSoft,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const buildingShadowsMesh = new THREE.InstancedMesh(
+      contactShadowGeo,
+      contactShadowMat,
+      Math.max(1, buildingMeta.length),
+    );
+    for (let i = 0; i < buildingMeta.length; i++) {
+      const b = buildingMeta[i];
+      _dummy.position.set(b.x, b.minCornerY + 0.018, b.z);
+      _dummy.rotation.set(0, b.yawRad, 0);
+      _dummy.scale.set(b.widthScale * 1.48, 1, b.depthScale * 1.48);
+      _dummy.updateMatrix();
+      buildingShadowsMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    buildingShadowsMesh.instanceMatrix.needsUpdate = true;
+    buildingShadowsMesh.computeBoundingSphere();
+    scene.add(buildingShadowsMesh);
+
     // Concrete retaining foundations underneath every urban house so hillside corners never float or collapse
     const foundationGeo = new THREE.BoxGeometry(1.01, 1, 1.01);
     const foundationMat = new THREE.MeshStandardMaterial({
-      color: 0x767f8a,
+      color: 0x707882,
       map: textures.concreteWeathered,
-      roughness: 0.92,
-      metalness: 0.04,
+      normalMap: textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.95,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
     });
     const foundationsMesh = new THREE.InstancedMesh(
       foundationGeo,
@@ -1125,10 +1359,11 @@ export function TerrainViewport3D({
     const gabledRoofMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.roofZinc,
-      bumpMap: textures.roofBump,
-      bumpScale: 0.018,
-      roughness: 0.56,
-      metalness: 0.14,
+      normalMap: textures.roofNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.78,
+      metalness: 0.06,
+      envMapIntensity: 0.28,
     });
     const gabledRoofsMesh = new THREE.InstancedMesh(
       gabledRoofGeo,
@@ -1136,6 +1371,7 @@ export function TerrainViewport3D({
       Math.max(1, gabledHouses.length),
     );
     gabledRoofsMesh.castShadow = !isSoftwareGl;
+    gabledRoofsMesh.receiveShadow = !isSoftwareGl;
     for (let i = 0; i < gabledHouses.length; i++) {
       const b = gabledHouses[i];
       _dummy.position.set(b.x, b.wallBaseY + b.wallH - 0.005, b.z);
@@ -1154,8 +1390,11 @@ export function TerrainViewport3D({
     const terraceRoofMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.concreteWeathered,
-      roughness: 0.86,
-      metalness: 0.04,
+      normalMap: textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      roughness: 0.95,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
     });
     const terraceRoofsMesh = new THREE.InstancedMesh(
       terraceRoofGeo,
@@ -1163,6 +1402,7 @@ export function TerrainViewport3D({
       Math.max(1, terraceHouses.length),
     );
     terraceRoofsMesh.castShadow = !isSoftwareGl;
+    terraceRoofsMesh.receiveShadow = !isSoftwareGl;
     for (let i = 0; i < terraceHouses.length; i++) {
       const b = terraceHouses[i];
       _dummy.position.set(b.x, b.wallBaseY + b.wallH + 0.032, b.z);
@@ -1181,8 +1421,8 @@ export function TerrainViewport3D({
     const waterTankGeo = new THREE.CylinderGeometry(0.048, 0.052, 0.082, 8);
     const waterTankMat = new THREE.MeshStandardMaterial({
       color: 0x1d4ed8,
-      roughness: 0.44,
-      metalness: 0.12,
+      roughness: 0.42,
+      metalness: 0.14,
     });
     const waterTanksMesh = new THREE.InstancedMesh(
       waterTankGeo,
@@ -1253,16 +1493,17 @@ export function TerrainViewport3D({
       });
     }
 
-    const trunkGeo = new THREE.CylinderGeometry(0.024, 0.056, 0.36, 7);
+    const trunkGeo = createOrganicTreeTrunkGeometry();
     const trunkMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.treeBark,
-      bumpMap: textures.treeBarkBump,
-      bumpScale: 0.026,
-      roughness: 0.92,
+      normalMap: textures.barkNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.94,
       metalness: 0.02,
     });
     const trunksMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, treeMeta.length);
+    trunksMesh.castShadow = !isSoftwareGl;
 
     const crownGeo = createLeafyFoliageClusterGeometry();
     const crownMat = new THREE.MeshStandardMaterial({
@@ -1270,12 +1511,19 @@ export function TerrainViewport3D({
       map: textures.foliageCanopyAlpha,
       alphaTest: 0.4,
       side: THREE.DoubleSide,
-      roughness: 0.8,
+      roughness: 0.84,
       metalness: 0.02,
     });
     const crownsMainMesh = new THREE.InstancedMesh(crownGeo, crownMat, treeMeta.length);
     const crownsTopMesh = new THREE.InstancedMesh(crownGeo, crownMat, treeMeta.length);
     crownsMainMesh.castShadow = !isSoftwareGl;
+    crownsTopMesh.castShadow = !isSoftwareGl;
+
+    const treeShadowsMesh = new THREE.InstancedMesh(
+      contactShadowGeo,
+      contactShadowMat,
+      treeMeta.length,
+    );
 
     for (let i = 0; i < treeMeta.length; i++) {
       const t = treeMeta[i];
@@ -1283,6 +1531,13 @@ export function TerrainViewport3D({
       const vFrac2 = hashSeed(i * 43.1 + 9.2);
       const s = t.scale * (0.64 + vFrac * 0.46);
       const ang = (i * 1.37) % (Math.PI * 2);
+
+      // Soft canopy ground shadow underneath every tree
+      _dummy.position.set(t.x, t.y + 0.014, t.z);
+      _dummy.rotation.set(0, ang, 0);
+      _dummy.scale.set(s * 0.88, 1, s * 0.88);
+      _dummy.updateMatrix();
+      treeShadowsMesh.setMatrixAt(i, _dummy.matrix);
 
       // Slight organic trunk lean like real tropical rainforest trees
       _dummy.position.set(t.x, t.y + 0.15 * s, t.z);
@@ -1309,25 +1564,27 @@ export function TerrainViewport3D({
       _dummy.updateMatrix();
       crownsTopMesh.setMatrixAt(i, _dummy.matrix);
 
-      // Natural Chocó-Andino tropical foliage tint diversity (deep emerald, olive-moss, warm sunlit canopy)
-      const isFloweringAccent = vFrac2 > 0.94;
+      // Rich natural Chocó-Andino botanical palette (deep mossy emerald, olive-sage, sunlit canopy tips)
+      const isFloweringAccent = vFrac2 > 0.95;
       if (isFloweringAccent) {
-        _color.setRGB(0.68, 0.78, 0.34);
+        _color.setRGB(0.62, 0.72, 0.32);
         crownsMainMesh.setColorAt(i, _color);
-        _color.setRGB(0.92, 0.84, 0.32); // Subtle native Guayacán sunlit bloom crown
+        _color.setRGB(0.86, 0.78, 0.3); // Subtle native Guayacán sunlit bloom crown
         crownsTopMesh.setColorAt(i, _color);
       } else {
-        const luma = 0.62 + vFrac * 0.36;
-        _color.setRGB(luma * (0.76 + vFrac2 * 0.18), luma * (0.94 + vFrac * 0.12), luma * 0.72);
+        const luma = 0.54 + vFrac * 0.36;
+        _color.setRGB(luma * (0.76 + vFrac2 * 0.18), luma * (0.9 + vFrac * 0.12), luma * 0.68);
         crownsMainMesh.setColorAt(i, _color);
         _color.setRGB(
-          Math.min(1.1, luma * (0.88 + vFrac2 * 0.2)),
-          Math.min(1.15, luma * (1.06 + vFrac * 0.12)),
-          luma * 0.76,
+          Math.min(1.04, luma * (0.88 + vFrac2 * 0.18)),
+          Math.min(1.08, luma * (1.02 + vFrac * 0.12)),
+          luma * 0.72,
         );
         crownsTopMesh.setColorAt(i, _color);
       }
     }
+    treeShadowsMesh.instanceMatrix.needsUpdate = true;
+    treeShadowsMesh.computeBoundingSphere();
     trunksMesh.instanceMatrix.needsUpdate = true;
     trunksMesh.computeBoundingSphere();
     crownsMainMesh.instanceMatrix.needsUpdate = true;
@@ -1336,7 +1593,7 @@ export function TerrainViewport3D({
     crownsTopMesh.instanceMatrix.needsUpdate = true;
     if (crownsTopMesh.instanceColor) crownsTopMesh.instanceColor.needsUpdate = true;
     crownsTopMesh.computeBoundingSphere();
-    scene.add(trunksMesh, crownsMainMesh, crownsTopMesh);
+    scene.add(treeShadowsMesh, trunksMesh, crownsMainMesh, crownsTopMesh);
 
     // Precompute Río Pove world centerline & riverbank trees eligible for hydrodynamic flood drag/uprooting
     const riverWorldPts = RIO_POVE_WAYPOINTS.map(([lat, lon]) => {
@@ -1390,7 +1647,7 @@ export function TerrainViewport3D({
     }
     let anyTreesDisplaced = false;
 
-    // 5. GTA V-Quality Río Pove Water Surface (Physical Fresnel, FBM ripples, Beer-Lambert depth & sun glints)
+    // 5. Realistic Textured Río Pove Water Surface (Scrolling Normal/Foam Textures, Riverbed Refraction & Ripples)
     const waterDepthBytes = new Uint8Array(rows * cols * 4);
     const waterDepthTex = new THREE.DataTexture(waterDepthBytes, cols, rows, THREE.RGBAFormat);
     waterDepthTex.minFilter = THREE.LinearFilter;
@@ -1407,9 +1664,13 @@ export function TerrainViewport3D({
       uSedimentMix: { value: 0.22 },
       uSunVis: { value: 0.85 },
       uFloodStage: { value: 0.0 },
-      uSunDir: { value: new THREE.Vector3(0.2, 0.35, -0.9).normalize() },
+      uDarkness: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.62, -0.64).normalize() },
       uSkyReflectColor: { value: new THREE.Color(0x6db3eb) },
       uDepthTex: { value: waterDepthTex },
+      uWaterNormalTex: { value: textures.waterNormal },
+      uWaterFoamTex: { value: textures.waterFoam },
+      uRiverbedTex: { value: textures.riverbedStone },
     };
 
     const waterGeo = new THREE.PlaneGeometry(
@@ -1423,10 +1684,10 @@ export function TerrainViewport3D({
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.94,
-      roughness: 0.12,
+      opacity: 0.96,
+      roughness: 0.16,
       metalness: 0.08,
-      envMapIntensity: 0.75,
+      envMapIntensity: 0.82,
       depthWrite: false,
     });
 
@@ -1438,9 +1699,13 @@ export function TerrainViewport3D({
       shader.uniforms.uSedimentMix = waterUniforms.uSedimentMix;
       shader.uniforms.uSunVis = waterUniforms.uSunVis;
       shader.uniforms.uFloodStage = waterUniforms.uFloodStage;
+      shader.uniforms.uDarkness = waterUniforms.uDarkness;
       shader.uniforms.uSunDir = waterUniforms.uSunDir;
       shader.uniforms.uSkyReflectColor = waterUniforms.uSkyReflectColor;
       shader.uniforms.uDepthTex = waterUniforms.uDepthTex;
+      shader.uniforms.uWaterNormalTex = waterUniforms.uWaterNormalTex;
+      shader.uniforms.uWaterFoamTex = waterUniforms.uWaterFoamTex;
+      shader.uniforms.uRiverbedTex = waterUniforms.uRiverbedTex;
 
       shader.vertexShader =
         `
@@ -1485,9 +1750,13 @@ export function TerrainViewport3D({
         uniform float uSedimentMix;
         uniform float uSunVis;
         uniform float uFloodStage;
+        uniform float uDarkness;
         uniform vec3 uSunDir;
         uniform vec3 uSkyReflectColor;
         uniform sampler2D uDepthTex;
+        uniform sampler2D uWaterNormalTex;
+        uniform sampler2D uWaterFoamTex;
+        uniform sampler2D uRiverbedTex;
         varying vec2 vWaterUv;
         varying vec3 vWaterWorldPos;
 
@@ -1503,16 +1772,6 @@ export function TerrainViewport3D({
             mix(wHash(i + vec2(0.0, 1.0)), wHash(i + vec2(1.0, 1.0)), u.x),
             u.y
           );
-        }
-        float wFbm(vec2 p) {
-          float v = 0.0;
-          float a = 0.5;
-          for (int i = 0; i < 3; i++) {
-            v += a * wNoise(p);
-            p = p * 2.04 + vec2(1.7, 9.2);
-            a *= 0.5;
-          }
-          return v;
         }
         ` + shader.fragmentShader;
 
@@ -1532,66 +1791,77 @@ export function TerrainViewport3D({
 
         vec2 flowDirF = normalize(vec2(-0.92, 0.39));
         vec2 crossDirF = vec2(-flowDirF.y, flowDirF.x);
-        vec2 uvFlow1 = vec2(dot(vWaterWorldPos.xz, flowDirF), dot(vWaterWorldPos.xz, crossDirF));
+        vec2 uvFlow = vec2(dot(vWaterWorldPos.xz, flowDirF), dot(vWaterWorldPos.xz, crossDirF));
+        float tFlow = uTime * (0.42 * uFlowSpeed);
 
-        // Multi-scale animated GTA V-style capillary ripples & river current normals
-        float tFlow = uTime * (0.95 * uFlowSpeed);
-        float n1 = wFbm(uvFlow1 * vec2(1.9, 3.2) - vec2(tFlow * 1.45, 0.0));
-        float n2 = wFbm(uvFlow1 * vec2(4.4, 6.2) - vec2(tFlow * 2.2, tFlow * 0.35));
-        float n3 = wNoise(uvFlow1 * vec2(11.0, 12.5) - vec2(tFlow * 3.1, -tFlow * 0.4));
+        // Dual counter-scrolling procedural river ripple normal maps for tangible flowing current & eddies
+        vec3 nTexA = texture2D(uWaterNormalTex, uvFlow * vec2(0.55, 0.92) - vec2(tFlow * 1.15, tFlow * 0.08)).xyz * 2.0 - 1.0;
+        vec3 nTexB = texture2D(uWaterNormalTex, uvFlow * vec2(1.18, 1.75) - vec2(tFlow * 1.75, -tFlow * 0.14)).xyz * 2.0 - 1.0;
+        float microRipple = wNoise(uvFlow * vec2(6.5, 9.0) - vec2(tFlow * 5.2, 0.0));
 
-        // Perturbed physical water normal for crisp GTA V Fresnel reflections & shimmering river current
         vec3 waterN = normalize(vec3(
-          (n1 - 0.5) * 0.38 + (n2 - 0.5) * 0.28 + (n3 - 0.5) * 0.16,
+          nTexA.x * 0.52 + nTexB.x * 0.38 + (microRipple - 0.5) * 0.14,
           1.0,
-          (n2 - 0.5) * 0.36 - (n1 - 0.5) * 0.20
+          nTexA.y * 0.52 + nTexB.y * 0.38
         ));
         vec3 viewDir = normalize(cameraPosition - vWaterWorldPos);
         float ndotv = clamp(dot(viewDir, waterN), 0.0, 1.0);
-        float fresnel = clamp(0.05 + 0.95 * pow(1.0 - ndotv, 3.6), 0.0, 0.86);
+        float fresnel = clamp(0.05 + 0.95 * pow(1.0 - ndotv, 3.8), 0.0, 0.82);
 
-        // Beer-Lambert depth absorption: vibrant tropical emerald-turquoise shallows -> deep slate-teal / flood silt
+        // Beer-Lambert depth absorption + visible refracted rocky riverbed in clear shallow Río Pove flow
         float depthNorm = clamp(dMeters / 2.2, 0.0, 1.0);
-        vec3 clearShallow = vec3(0.07, 0.32, 0.29);
-        vec3 clearDeep = vec3(0.015, 0.12, 0.17);
-        vec3 muddyShallow = vec3(0.28, 0.22, 0.14);
+        vec2 bedUv = vWaterWorldPos.xz * 0.85 + waterN.xz * 0.07;
+        vec3 bedStone = texture2D(uRiverbedTex, bedUv).rgb * vec3(0.55, 0.68, 0.62);
+        vec3 clearShallow = mix(vec3(0.08, 0.28, 0.24), bedStone, 0.48 * (1.0 - depthNorm * 0.75));
+        vec3 clearDeep = vec3(0.02, 0.11, 0.14);
+        vec3 muddyShallow = vec3(0.27, 0.21, 0.13);
         vec3 muddyDeep = vec3(0.13, 0.095, 0.06);
         vec3 baseWater = mix(
           mix(clearShallow, muddyShallow, uSedimentMix),
           mix(clearDeep, muddyDeep, uSedimentMix),
-          smoothstep(0.04, 0.82, depthNorm)
+          smoothstep(0.05, 0.80, depthNorm)
         );
 
-        // Crisp moving ripple shading & underwater sunlit caustics
-        float rippleShade = (n2 - 0.48) * 0.16 + (n3 - 0.5) * 0.11;
-        baseWater += vec3(0.05, 0.14, 0.15) * rippleShade * (1.0 - uSedimentMix * 0.65);
-        float caustic = smoothstep(0.55, 0.80, n2 * 0.65 + n3 * 0.35) * (1.0 - uSedimentMix * 0.82) * (1.0 - depthNorm * 0.55) * uSunVis;
-        baseWater += vec3(0.11, 0.22, 0.19) * caustic;
+        // Flowing surface current texture & wave slope highlights
+        float rippleShade = (nTexA.x + nTexB.y) * 0.14 + (microRipple - 0.5) * 0.08;
+        baseWater += mix(vec3(0.05, 0.13, 0.13), vec3(0.08, 0.06, 0.03), uSedimentMix) * rippleShade;
 
-        // Crisp sky reflection via physical Fresnel without milky grey fog washout
-        vec3 skyTint = mix(uSkyReflectColor * vec3(0.76, 0.91, 1.04), uSkyReflectColor * 0.82, uSedimentMix);
-        vec3 col = mix(baseWater, skyTint, fresnel * (0.58 - uSedimentMix * 0.24));
+        // Dual-layer scrolling directional foam filaments & turbulent whitewater rapids
+        float foamTexA = texture2D(uWaterFoamTex, uvFlow * vec2(0.42, 0.82) - vec2(tFlow * 1.35, 0.0)).r;
+        float foamTexB = texture2D(uWaterFoamTex, uvFlow * vec2(0.95, 1.45) - vec2(tFlow * 1.95, tFlow * 0.12)).r;
+        float streakVal = foamTexA * 0.62 + foamTexB * 0.38;
 
-        // Sharp GTA V sun specular sparkles across moving micro-ripples
+        // Subtle sky reflection via physical Fresnel
+        vec3 skyTint = mix(uSkyReflectColor * vec3(0.76, 0.88, 0.98), uSkyReflectColor * 0.78, uSedimentMix);
+        vec3 col = mix(baseWater, skyTint, fresnel * (0.48 - uSedimentMix * 0.20));
+
+        // Crisp sun specular sparkles across moving textured ripples
         vec3 reflDir = reflect(-normalize(uSunDir), waterN);
-        float specTight = pow(max(dot(viewDir, reflDir), 0.0), 84.0) * 1.85 * uSunVis;
-        float specBroad = pow(max(dot(viewDir, reflDir), 0.0), 18.0) * 0.28 * uSunVis;
-        col += vec3(1.0, 0.97, 0.88) * (specTight + specBroad);
+        float specTight = pow(max(dot(viewDir, reflDir), 0.0), 96.0) * 1.45 * uSunVis;
+        float specBroad = pow(max(dot(viewDir, reflDir), 0.0), 22.0) * 0.22 * uSunVis;
+        col += vec3(1.0, 0.96, 0.86) * (specTight + specBroad);
 
-        // Delicate lacy shoreline & rapid foam (zero fake floating capsules)
-        float shoreBand = smoothstep(0.04, 0.20, wetAlpha) * (1.0 - smoothstep(0.22, 0.50, wetAlpha));
-        float rapidNoise = smoothstep(0.64, 0.86, n1 * 0.5 + n2 * 0.5);
+        // Subtle warm golden city-light water shimmer during dusk, night, or heavy storm darkness
+        float cityShimmer = smoothstep(0.48, 0.86, streakVal) * uDarkness * (0.14 + fresnel * 0.28);
+        col += vec3(0.96, 0.74, 0.42) * cityShimmer;
+
+        // Textured lacy shoreline foam & active current whitewater streaks
+        float shoreBand = smoothstep(0.04, 0.18, wetAlpha) * (1.0 - smoothstep(0.20, 0.48, wetAlpha));
+        float currentStreaks = smoothstep(0.46, 0.82, streakVal) * (0.28 + uFoamIntensity * 0.52);
+        float rapidCrests = smoothstep(0.62, 0.88, foamTexB + abs(nTexA.x) * 0.35) * isChannel * (0.24 + uFoamIntensity * 0.56);
         float foamMask = clamp(
-          shoreBand * smoothstep(0.38, 0.72, n2) * (0.42 + uFoamIntensity * 0.32) +
-          rapidNoise * isChannel * uFoamIntensity * 0.26,
+          shoreBand * smoothstep(0.26, 0.68, streakVal) * (0.58 + uFoamIntensity * 0.35) +
+          currentStreaks * isChannel * 0.42 +
+          rapidCrests * 0.46,
           0.0,
-          0.55
+          0.74
         );
-        vec3 foamCol = mix(vec3(0.90, 0.96, 0.98), vec3(0.74, 0.69, 0.60), uSedimentMix * 0.78);
+        vec3 foamCol = mix(vec3(0.86, 0.93, 0.95), vec3(0.70, 0.64, 0.54), uSedimentMix * 0.78);
+        foamCol *= mix(1.0, 0.68, uDarkness * 0.65);
         col = mix(col, foamCol, foamMask);
 
         diffuseColor.rgb = col;
-        diffuseColor.a = clamp(mix(0.72, 0.95, max(depthNorm, fresnel * 0.6 + uSedimentMix * 0.35)) * wetAlpha, 0.0, 0.96);
+        diffuseColor.a = clamp(mix(0.76, 0.96, max(depthNorm, fresnel * 0.5 + uSedimentMix * 0.38)) * wetAlpha, 0.0, 0.96);
         `,
       );
     };
@@ -1600,7 +1870,7 @@ export function TerrainViewport3D({
     waterMesh.renderOrder = 2;
     scene.add(waterMesh);
 
-    // 5b. Wet Volcanic Basalt Riverbank Boulders & Lush Tropical Riparian Ferns/Understory
+    // 5b. Volcanic Basalt Riverbank Boulders (naturally matte rock when dry, subtly damp when raining)
     const riverPoints = RIO_POVE_WAYPOINTS.map(([lat, lon]) => {
       const p = sampleTerrainAt(lat, lon);
       return new THREE.Vector3(p.x, p.y, p.z);
@@ -1611,8 +1881,11 @@ export function TerrainViewport3D({
     const boulderMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.riverbedStone,
-      roughness: 0.78,
-      metalness: 0.06,
+      normalMap: textures.riverbedNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.86,
+      metalness: 0.02,
+      envMapIntensity: 0.24,
     });
     const bouldersMesh = new THREE.InstancedMesh(boulderGeo, boulderMat, BOULDER_COUNT);
     for (let i = 0; i < BOULDER_COUNT; i++) {
@@ -1648,8 +1921,9 @@ export function TerrainViewport3D({
       map: textures.foliageCanopyAlpha,
       alphaTest: 0.42,
       side: THREE.DoubleSide,
-      roughness: 0.85,
-      metalness: 0.02,
+      roughness: 0.90,
+      metalness: 0.0,
+      envMapIntensity: 0.22,
     });
     const bushMesh = new THREE.InstancedMesh(bushGeo, bushMat, RIPARIAN_BUSH_COUNT);
     for (let i = 0; i < RIPARIAN_BUSH_COUNT; i++) {
@@ -1689,6 +1963,178 @@ export function TerrainViewport3D({
     if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
     bushMesh.computeBoundingSphere();
     scene.add(bushMesh);
+
+    // 5d. Real 3D Instanced Chocó-Andino Tropical Grass Field (wind-animated blades replacing flat GPS green areas)
+    const grassUniforms = {
+      uTime: { value: 0 },
+      uWindVec: { value: new THREE.Vector2(0.7, 0.7) },
+      uWindStrength: { value: 0.25 },
+    };
+    const grassGeo = createGrassTuftGeometry();
+    const grassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMapIntensity: 0.18,
+      side: THREE.DoubleSide,
+    });
+    grassMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.uniforms.uWindVec = grassUniforms.uWindVec;
+      shader.uniforms.uWindStrength = grassUniforms.uWindStrength;
+      shader.vertexShader =
+        `
+        uniform float uTime;
+        uniform vec2 uWindVec;
+        uniform float uWindStrength;
+        ` + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 grassWorldXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+        #else
+          vec2 grassWorldXZ = vec2(0.0);
+        #endif
+        float bladeH = clamp(position.y / 0.14, 0.0, 1.0);
+        float swayPhase = uTime * (1.8 + uWindStrength * 2.6) + grassWorldXZ.x * 0.85 + grassWorldXZ.y * 0.65;
+        float gust = (sin(swayPhase) * 0.65 + sin(swayPhase * 2.1 + 1.3) * 0.35);
+        float bend = bladeH * bladeH * (0.016 + uWindStrength * 0.048) * gust;
+        transformed.x += uWindVec.x * bend;
+        transformed.z += uWindVec.y * bend;
+        `,
+      );
+    };
+
+    const isNearRoadCorridor = (wx: number, wz: number): boolean => {
+      for (let c = 0; c < roadCorridors.length; c++) {
+        const cor = roadCorridors[c];
+        const pts = cor.points;
+        const limit = cor.halfWidth + 0.15;
+        for (let s = 0; s < pts.length - 1; s++) {
+          if (pointToSegmentDistanceXZ(wx, wz, pts[s].x, pts[s].z, pts[s + 1].x, pts[s + 1].z) < limit) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const grassMatrices: THREE.Matrix4[] = [];
+    const grassColors: THREE.Color[] = [];
+    const tryAddGrassTuft = (gx: number, gz: number, seed: number, heightMul = 1.0) => {
+      if (grassMatrices.length >= GRASS_TUFT_MAX_COUNT) return;
+      if (Math.abs(gx) > WORLD_WIDTH * 0.485 || Math.abs(gz) > WORLD_DEPTH * 0.485) return;
+      const fx = gx / WORLD_WIDTH + 0.5;
+      const fz = gz / WORLD_DEPTH + 0.5;
+      const rm = bilinearSampleGrid(riverMask, rows, cols, fx, fz);
+      if (rm > 0.36) return;
+      if (isPointInsideAnyObstacle(gx, gz, 0.12, buildingAndLandmarkObstacles)) return;
+      if (isNearRoadCorridor(gx, gz)) return;
+
+      const gy = sampleGroundYAtWorld(gx, gz);
+      const s = (0.68 + hashSeed(seed * 13.7 + 2.1) * 0.65) * heightMul;
+      _dummy.position.set(gx, gy - 0.008, gz);
+      _dummy.rotation.set(
+        (hashSeed(seed * 3.1) - 0.5) * 0.16,
+        hashSeed(seed * 9.3) * Math.PI * 2,
+        (hashSeed(seed * 5.7) - 0.5) * 0.16,
+      );
+      _dummy.scale.set(s * 1.35, s * 0.58, s * 1.35);
+      _dummy.updateMatrix();
+      grassMatrices.push(_dummy.matrix.clone());
+
+      const v1 = hashSeed(seed * 17.3 + 4.2);
+      const v2 = hashSeed(seed * 29.1 + 1.9);
+      const tone = 0.54 + v1 * 0.34;
+      grassColors.push(
+        new THREE.Color(
+          tone * (0.34 + v2 * 0.16),
+          tone * (0.58 + v1 * 0.18),
+          tone * (0.20 + v2 * 0.10),
+        ),
+      );
+    };
+
+    // 1) Lush riverbank meadows along both sides of Río Pove
+    for (let i = 0; i < 2350; i++) {
+      const t = hashSeed(i * 4.71 + 0.19);
+      const side = i % 2 === 0 ? 1 : -1;
+      const offset = side * (0.48 + Math.pow(hashSeed(i * 11.13 + 3.7), 0.78) * 3.2);
+      riverCurve.getPointAt(t, _curvePt);
+      riverCurve.getTangentAt(t, _curveTan);
+      _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
+      tryAddGrassTuft(
+        _curvePt.x + _lateralDir.x * offset,
+        _curvePt.z + _lateralDir.z * offset,
+        i + 100,
+        1.04,
+      );
+    }
+
+    // 2) Green hillside understory & clearings around every tropical tree
+    for (let i = 0; i < 2950; i++) {
+      const tm = treeMeta[i % treeMeta.length];
+      const ang = hashSeed(i * 17.9 + 1.3) * Math.PI * 2;
+      const rad = 0.14 + hashSeed(i * 23.3 + 5.7) * 1.65;
+      tryAddGrassTuft(tm.x + Math.cos(ang) * rad, tm.z + Math.sin(ang) * rad, i + 5000, 0.92);
+    }
+
+    // 3) Parque Zaracay garden beds & Redondel Pío XII lawn tufts
+    const parkLawnCenters: Array<[number, number, number, number]> = [
+      [plazaPos.x + 0.72, plazaPos.z - 0.8, 0.34, 0.34],
+      [plazaPos.x + 0.72, plazaPos.z + 0.8, 0.34, 0.34],
+      [plazaPos.x - 0.64, plazaPos.z - 0.8, 0.42, 0.32],
+      [plazaPos.x - 0.64, plazaPos.z + 0.8, 0.42, 0.32],
+      [redondelPos.x, redondelPos.z, 0.32, 0.32],
+    ];
+    for (let p = 0; p < parkLawnCenters.length; p++) {
+      const [cx, cz, rx, rz] = parkLawnCenters[p];
+      for (let k = 0; k < 44; k++) {
+        const sIdx = 12000 + p * 100 + k;
+        const gx = cx + (hashSeed(sIdx * 6.1) - 0.5) * rx * 1.8;
+        const gz = cz + (hashSeed(sIdx * 8.3) - 0.5) * rz * 1.8;
+        const gy = sampleGroundYAtWorld(gx, gz) + (p < 4 ? 0.08 : 0.055);
+        const sc = 0.62 + hashSeed(sIdx * 12.7) * 0.42;
+        _dummy.position.set(gx, gy, gz);
+        _dummy.rotation.set(0, hashSeed(sIdx * 3.9) * Math.PI * 2, 0);
+        _dummy.scale.set(sc * 1.1, sc * 0.85, sc * 1.1);
+        _dummy.updateMatrix();
+        grassMatrices.push(_dummy.matrix.clone());
+        grassColors.push(new THREE.Color(0.32, 0.64 + hashSeed(sIdx * 2.3) * 0.18, 0.22));
+      }
+    }
+
+    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, Math.max(1, grassMatrices.length));
+    grassMesh.receiveShadow = !isSoftwareGl;
+    for (let i = 0; i < grassMatrices.length; i++) {
+      grassMesh.setMatrixAt(i, grassMatrices[i]);
+      grassMesh.setColorAt(i, grassColors[i]);
+    }
+    grassMesh.instanceMatrix.needsUpdate = true;
+    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
+    grassMesh.computeBoundingSphere();
+    scene.add(grassMesh);
+
+    // 5e. Dynamic Warm Urban Street/Plaza PointLights (switch on smoothly during dark storms, dusk & night)
+    const urbanNightLightCoords: Array<[number, number, number]> = [
+      [plazaPos.x, plazaPos.y + 1.85, plazaPos.z],
+      [-9.4, sampleGroundYAtWorld(-9.4, -0.8) + 1.9, -0.8],
+      [-5.2, sampleGroundYAtWorld(-5.2, -3.5) + 1.9, -3.5],
+      [-4.0, sampleGroundYAtWorld(-4.0, 2.2) + 1.9, 2.2],
+      [bridgeSpans[0]?.centerX ?? -3.0, (bridgeSpans[0]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[0]?.centerZ ?? 1.5],
+      [bridgeSpans[1]?.centerX ?? 3.0, (bridgeSpans[1]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[1]?.centerZ ?? 0.5],
+      [bridgeSpans[2]?.centerX ?? 0.4, (bridgeSpans[2]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[2]?.centerZ ?? 1.0],
+      [7.2, sampleGroundYAtWorld(7.2, -0.4) + 1.9, -0.4],
+    ];
+    const urbanNightLights: THREE.PointLight[] = urbanNightLightCoords.map(([lx, ly, lz]) => {
+      const pt = new THREE.PointLight(0xffc978, 0, 9.5, 1.55);
+      pt.position.set(lx, ly, lz);
+      scene.add(pt);
+      return pt;
+    });
 
     // 7. Volumetric 360-Degree Cumulus Cloud Deck (soft billowing billboards visible across every horizon)
     const cloudsGroup = new THREE.Group();
@@ -2166,7 +2612,6 @@ export function TerrainViewport3D({
     let lastLabelSyncMs = 0;
     let lastAudioSyncMs = 0;
     let frameId = 0;
-    let disposed = false;
 
     const projectLabels = () => {
       const w = renderer.domElement.clientWidth || 1200;
@@ -2240,16 +2685,31 @@ export function TerrainViewport3D({
       setLabels(placed);
     };
 
+    const getActiveWeatherInput = (): WeatherLightingInput | undefined => {
+      const { liveWeather: lw, useLiveWeatherAtmo: useLive } = sceneStateRef.current;
+      if (!lw || !useLive) return undefined;
+      return {
+        cloudCoverPct: lw.cloudCoverPct,
+        localHour: lw.localHour,
+        isDay: lw.isDay,
+        windSpeedKmh: lw.windSpeedKmh,
+        windDirectionDeg: lw.windDirectionDeg,
+      };
+    };
+
     const updateWeatherAnimations = (elapsedSec: number, dtSec: number) => {
       const { rain24hMm: curRain, flood: curFlood } = sceneStateRef.current;
       const atmo = computeAtmosphereParams(curRain);
+      const liveFilmic = computeFilmicLightingPreset(curRain, getActiveWeatherInput());
 
-      // Drift 360-degree volumetric cloud sprites gently across the Santo Domingo sky
-      const scaleMul = 0.88 + atmo.cloudScale * 0.34;
+      // Drift 360-degree volumetric cloud sprites driven by real meteorological wind vector & cloud cover
+      const scaleMul = 0.78 + Math.max(atmo.cloudScale, liveFilmic.cloudCover) * 0.44;
+      const windSpeedMul = 0.45 + liveFilmic.windStrength * 1.85;
       for (let i = 0; i < volumetricClouds.length; i++) {
         const cp = volumetricClouds[i];
-        const driftX = Math.sin(elapsedSec * 0.025 * cp.speed + cp.phase) * 5.2;
-        const driftZ = Math.cos(elapsedSec * 0.02 * cp.speed + cp.phase) * 3.0;
+        const driftPhase = elapsedSec * 0.028 * cp.speed * windSpeedMul + cp.phase;
+        const driftX = Math.sin(driftPhase) * 5.8 + liveFilmic.windX * Math.sin(driftPhase * 0.6) * 2.2;
+        const driftZ = Math.cos(driftPhase) * 3.4 + liveFilmic.windZ * Math.cos(driftPhase * 0.6) * 2.2;
         const bob = Math.sin(elapsedSec * 0.35 + cp.phase) * 0.16;
         cp.sprite.position.set(
           cp.baseX + cp.ox * scaleMul + driftX,
@@ -2261,6 +2721,7 @@ export function TerrainViewport3D({
 
       // Realistic Santo Domingo INAMHI-coupled electrical storm (3D forked lightning + synchronized thunder)
       const storm = computeInamhiStormParams(curRain);
+      const baseHemiIntensity = liveFilmic.hemiIntensity;
       if (storm.lightningEnabled) {
         if (elapsedSec >= nextLightningTimeSec) {
           activeLightningStartSec = elapsedSec;
@@ -2284,18 +2745,18 @@ export function TerrainViewport3D({
           lightningBoltMesh.visible = flashNorm > 0.08;
           lightningMat.opacity = Math.min(1, flashNorm * 1.35);
           skyUniforms.uFlash.value = flashNorm * 0.42;
-          hemiLight.intensity = atmo.ambientIntensity + flashNorm * 2.1;
+          hemiLight.intensity = baseHemiIntensity + flashNorm * 2.1;
         } else {
           lightningBoltMesh.visible = false;
           lightningMat.opacity = 0;
           skyUniforms.uFlash.value = 0;
-          hemiLight.intensity = atmo.ambientIntensity;
+          hemiLight.intensity = baseHemiIntensity;
         }
       } else {
         lightningBoltMesh.visible = false;
         lightningMat.opacity = 0;
         skyUniforms.uFlash.value = 0;
-        hemiLight.intensity = atmo.ambientIntensity;
+        hemiLight.intensity = baseHemiIntensity;
         nextLightningTimeSec = elapsedSec + 1.8;
       }
 
@@ -2312,6 +2773,10 @@ export function TerrainViewport3D({
         const rainCenterX = (camera.position.x + controls.target.x) * 0.5;
         const rainCenterZ = (camera.position.z + controls.target.z) * 0.5;
         const rainBaseY = Math.max(0.2, controls.target.y - 2.2);
+        const rainDriftX = liveFilmic.windX * (0.12 + liveFilmic.windStrength * 0.28);
+        const rainDriftZ = liveFilmic.windZ * (0.12 + liveFilmic.windStrength * 0.28);
+        const rainTiltZ = -rainDriftX * 0.85;
+        const rainTiltX = rainDriftZ * 0.85;
 
         for (let i = 0; i < RAIN_COUNT; i++) {
           if (i >= activeCount) {
@@ -2323,14 +2788,19 @@ export function TerrainViewport3D({
           }
           const r = rainSeeds[i];
           r.y -= r.speed * dtSec * (0.7 + atmo.rainIntensity * 0.55);
-          r.x -= r.speed * 0.18 * dtSec;
+          r.x += r.speed * rainDriftX * dtSec;
+          r.z += r.speed * rainDriftZ * dtSec;
           if (r.y < 0) {
             r.y = 15.6 + (i % 7) * 0.3;
             r.x = (hashSeed(i * 4.1 + 0.5) - 0.5) * 28;
+            r.z = (hashSeed(i * 11.3 + 2.3) - 0.5) * 28;
           }
           if (r.x < -14) r.x += 28;
+          else if (r.x > 14) r.x -= 28;
+          if (r.z < -14) r.z += 28;
+          else if (r.z > 14) r.z -= 28;
           _dummy.position.set(rainCenterX + r.x, rainBaseY + r.y, rainCenterZ + r.z);
-          _dummy.rotation.set(0, 0, -0.18);
+          _dummy.rotation.set(rainTiltX, 0, rainTiltZ);
           _dummy.scale.set(1, r.scale * (0.8 + atmo.rainIntensity * 0.6), 1);
           _dummy.updateMatrix();
           rainMesh.setMatrixAt(i, _dummy.matrix);
@@ -2780,10 +3250,15 @@ export function TerrainViewport3D({
       }
 
       waterUniforms.uTime.value = elapsedSec;
+      grassUniforms.uTime.value = elapsedSec;
       updateWeatherAnimations(elapsedSec, dt);
       updateStreetLife(elapsedSec, dt);
 
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
       if (now - lastLabelSyncMs > 125) {
         lastLabelSyncMs = now;
@@ -2814,59 +3289,108 @@ export function TerrainViewport3D({
 
       const flowParams = computeWaterFlowParams(curRise);
       const atmo = computeAtmosphereParams(curRain);
+      const filmic = computeFilmicLightingPreset(curRain, getActiveWeatherInput());
 
-      // Position radiant golden sun in the East-Northeast upper sky so it glows visibly over Santo Domingo
-      const sunElev = Math.min(24, Math.max(14, atmo.sunElevationDeg * 0.62));
-      const phi = THREE.MathUtils.degToRad(90 - sunElev);
-      const theta = THREE.MathUtils.degToRad(104);
-      _sunDir.setFromSphericalCoords(1, phi, theta);
+      // Compute true equatorial solar direction from live Santo Domingo hour (or calibrated daylight angle)
+      const skySunElev = Math.max(-8, Math.min(64, filmic.sunElevationDeg));
+      const skyPhi = THREE.MathUtils.degToRad(90 - skySunElev);
+      const skyTheta = THREE.MathUtils.degToRad(filmic.sunAzimuthDeg);
+      _sunDir.setFromSphericalCoords(1, skyPhi, skyTheta);
 
       skyUniforms.uSunDir.value.copy(_sunDir);
-      skyUniforms.uSunVis.value = atmo.sunVisibility;
-      skyUniforms.uTopColor.value.setHex(0x1b63ba).lerp(_colorB.setHex(0x3a495c), atmo.cloudDarkness);
-      skyUniforms.uMidColor.value.setHex(0x5ea6e8).lerp(_colorB.setHex(0x576779), atmo.cloudDarkness);
-      skyUniforms.uHorizonColor.value.setHex(0xd7ecfc).lerp(_color.setHex(0x7c8b99), atmo.cloudDarkness);
+      skyUniforms.uSunVis.value = filmic.sunVisibility;
+      skyUniforms.uSunsetMix.value = filmic.sunsetMix;
+      skyUniforms.uNightMix.value = filmic.nightMix;
+      skyUniforms.uCloudCover.value = filmic.cloudCover;
+      skyUniforms.uTopColor.value.setHex(filmic.skyTopHex);
+      skyUniforms.uMidColor.value.setHex(filmic.skyMidHex);
+      skyUniforms.uHorizonColor.value.setHex(filmic.skyHorizonHex);
 
-      keyLight.position.copy(_sunDir).multiplyScalar(42);
-      keyLight.intensity = atmo.sunLightIntensity;
-      hemiLight.intensity = atmo.ambientIntensity;
+      // Keep shadow-casting keyLight above horizon (switches smoothly to elevated moonlight at night)
+      if (filmic.nightMix > 0.72) {
+        keyLight.position.set(-14, 24, -28);
+      } else {
+        const keyElev = Math.max(18, Math.min(64, filmic.sunElevationDeg));
+        const keyPhi = THREE.MathUtils.degToRad(90 - keyElev);
+        keyLight.position.setFromSphericalCoords(42, keyPhi, skyTheta);
+      }
+      keyLight.color.setHex(filmic.sunColorHex);
+      keyLight.intensity = filmic.sunIntensity;
+      hemiLight.color.setHex(filmic.hemiSkyHex);
+      hemiLight.groundColor.setHex(filmic.hemiGroundHex);
+      hemiLight.intensity = filmic.hemiIntensity;
+      rimLight.color.setHex(filmic.rimColorHex);
+      rimLight.intensity = filmic.rimIntensity;
+      scene.environmentIntensity = filmic.envIntensity;
+      renderer.toneMappingExposure = filmic.exposure;
+      terrainUniforms.uWetness.value = filmic.wetness;
+      boulderMat.roughness = 0.86 - filmic.wetness * 0.36;
+      if (bloomPass) {
+        bloomPass.strength = filmic.bloomStrength;
+        bloomPass.threshold = filmic.bloomThreshold;
+      }
+      if (colorGradePass) {
+        colorGradePass.uniforms.uStormMix.value = Math.max(atmo.cloudDarkness, filmic.nightMix * 0.85);
+      }
 
-      sunDiscMesh.position.copy(_sunDir).multiplyScalar(118);
-      sunHaloSprite.position.copy(sunDiscMesh.position);
-      sunDiscMat.opacity = atmo.sunVisibility;
-      sunGlowMat.opacity = atmo.sunVisibility * 0.94;
-      sunDiscMesh.visible = atmo.sunVisibility > 0.09;
-      sunHaloSprite.visible = atmo.sunVisibility > 0.09;
-
-      _color.copy(_fogDay).lerp(_fogRain, atmo.cloudDarkness);
+      _color.setHex(filmic.fogHex);
       scene.background = _color.clone();
       sceneFog.color.copy(_color);
-      sceneFog.density = atmo.fogDensity;
+      sceneFog.density = atmo.fogDensity + filmic.nightMix * 0.0022;
 
-      // Dynamically tint volumetric cloud layers (bright sunlit cumulus -> dramatic storm overcast)
+      // Dynamically tint volumetric cloud layers (sunlit cumulus -> sunset -> storm overcast -> night sky)
+      const cloudToneDark = Math.max(atmo.cloudDarkness, filmic.cloudCover * 0.55);
       for (let i = 0; i < volumetricClouds.length; i++) {
         const cp = volumetricClouds[i];
         if (cp.isShadowBase) {
-          cp.mat.color.copy(_cloudDayBase).lerp(_cloudStormBase, atmo.cloudDarkness);
-          cp.mat.opacity = 0.68 + atmo.cloudDarkness * 0.24;
+          cp.mat.color
+            .copy(_cloudDayBase)
+            .lerp(_cloudStormBase, cloudToneDark)
+            .lerp(_colorB.setHex(0x182336), filmic.nightMix * 0.88);
+          cp.mat.opacity = (0.36 + filmic.cloudCover * 0.54) * (1 - filmic.nightMix * 0.35);
         } else {
-          cp.mat.color.copy(_cloudDayCrown).lerp(_cloudStormCrown, atmo.cloudDarkness);
-          cp.mat.opacity = 0.78 + atmo.cloudDarkness * 0.16;
+          cp.mat.color
+            .copy(_cloudDayCrown)
+            .lerp(_colorB.setHex(0xf8b684), filmic.sunsetMix * 0.65)
+            .lerp(_cloudStormCrown, cloudToneDark)
+            .lerp(_colorB.setHex(0x24334b), filmic.nightMix * 0.85);
+          cp.mat.opacity = (0.44 + filmic.cloudCover * 0.48) * (1 - filmic.nightMix * 0.35);
         }
       }
 
-      // Dynamic glossy wet asphalt reflections when raining
-      roadNetwork.setRainWetness(atmo.rainIntensity);
+      // Dynamic wet asphalt reflections + warm dusk/night/storm urban lighting (streetlamps, windows, headlights, point lights)
+      roadNetwork.setRainWetness(Math.max(atmo.rainIntensity, filmic.wetness));
+      roadNetwork.setDarkness(filmic.darknessFactor);
+
+      const urbanGlow = Math.max(0, Math.min(1, (filmic.darknessFactor - 0.18) / 0.50));
+      wallCommMat.emissiveIntensity = urbanGlow * 1.45;
+      wallResMat.emissiveIntensity = urbanGlow * 1.25;
+      wallModMat.emissiveIntensity = urbanGlow * 1.55;
+
+      const urbanLightIntensity = urbanGlow * (3.1 + filmic.nightMix * 1.9);
+      for (let i = 0; i < urbanNightLights.length; i++) {
+        urbanNightLights[i].intensity = urbanLightIntensity;
+      }
+
+      const headlightGlow = Math.max(0, Math.min(1, (filmic.darknessFactor - 0.14) / 0.44));
+      for (let i = 0; i < vehicleRigs.length; i++) {
+        vehicleRigs[i].headlightBeam.visible = headlightGlow > 0.05;
+        vehicleRigs[i].headlightBeamMat.opacity = headlightGlow * 0.48;
+      }
+
+      grassUniforms.uWindVec.value.set(filmic.windX, filmic.windZ);
+      grassUniforms.uWindStrength.value = filmic.windStrength;
 
       waterUniforms.uFlowSpeed.value = flowParams.flowSpeed;
       waterUniforms.uWaveAmp.value = flowParams.waveAmp;
       waterUniforms.uFoamIntensity.value = flowParams.foamIntensity;
       waterUniforms.uSedimentMix.value = atmo.sedimentMix;
-      waterUniforms.uSunVis.value = atmo.sunVisibility;
+      waterUniforms.uSunVis.value = filmic.sunVisibility;
+      waterUniforms.uDarkness.value = filmic.darknessFactor;
       waterUniforms.uSunDir.value.copy(_sunDir);
       waterUniforms.uSkyReflectColor.value
-        .setHex(0x6db3eb)
-        .lerp(_colorB.setHex(0x6e7e8f), atmo.cloudDarkness);
+        .setHex(filmic.skyMidHex)
+        .lerp(_colorB.setHex(filmic.skyHorizonHex), 0.35);
 
       // Smoothly transition from strictly channel-confined Normal river (0.0) to active flood overflow (1.0)
       const floodStage = Math.max(0, Math.min(1, (curRise - 1.35) / 0.85));
@@ -2920,9 +3444,9 @@ export function TerrainViewport3D({
         const b = gabledHouses[i];
         const d = curFlood.depths[b.row * cols + b.col];
         if (d >= 0.2) {
-          _color.setHex(0xe11d48);
+          _color.setHex(0xb91c1c);
         } else if (d > 0.04) {
-          _color.setHex(0xf59e0b);
+          _color.setHex(0xd97706);
         } else {
           _color.setHex(b.roofHex);
         }
@@ -2934,9 +3458,9 @@ export function TerrainViewport3D({
         const b = terraceHouses[i];
         const d = curFlood.depths[b.row * cols + b.col];
         if (d >= 0.2) {
-          _color.setHex(0xe11d48);
+          _color.setHex(0xb91c1c);
         } else if (d > 0.04) {
-          _color.setHex(0xf59e0b);
+          _color.setHex(0xd97706);
         } else {
           _color.setHex(b.roofHex);
         }
@@ -2975,21 +3499,23 @@ export function TerrainViewport3D({
       while (routeGroup.children.length > 0) {
         const ch = routeGroup.children.pop() as THREE.Mesh;
         ch.geometry?.dispose();
+        if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
+        else ch.material?.dispose();
         routeGroup.remove(ch);
       }
       if (curRoute.path.length >= 2) {
         const pts = curRoute.path.map((p) => {
           const { x, z } = gridToWorld(p.row, p.col, rows, cols);
-          const y = elevToWorldY(elevations[p.row * cols + p.col] + p.depthM, minElevation) + 0.22;
+          const y = elevToWorldY(elevations[p.row * cols + p.col] + p.depthM, minElevation) + 0.14;
           return new THREE.Vector3(x, y, z);
         });
         const curve = new THREE.CatmullRomCurve3(pts);
-        const routeGeo = new THREE.TubeGeometry(curve, Math.max(24, pts.length * 3), 0.15, 8, false);
+        const routeGeo = new THREE.TubeGeometry(curve, Math.max(24, pts.length * 3), 0.085, 8, false);
         const routeMat = new THREE.MeshStandardMaterial({
           color: 0x10b981,
           emissive: 0x059669,
-          emissiveIntensity: 0.65,
-          roughness: 0.2,
+          emissiveIntensity: 0.45,
+          roughness: 0.28,
           metalness: 0.1,
         });
         routeGroup.add(new THREE.Mesh(routeGeo, routeMat));
@@ -3130,6 +3656,9 @@ export function TerrainViewport3D({
       camera.aspect = w / Math.max(1, h);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (composer) {
+        composer.setSize(w, h);
+      }
       lastLabelSyncMs = 0;
     };
     window.addEventListener('resize', onResize);
@@ -3151,6 +3680,9 @@ export function TerrainViewport3D({
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
+      composer?.dispose();
+      skyEnv.dispose();
+      andeanHills.dispose();
       roadNetwork.dispose();
       textures.dispose();
       skyGeo.dispose();
@@ -3159,14 +3691,15 @@ export function TerrainViewport3D({
       valleyMat.dispose();
       terrainGeo.dispose();
       terrainMat.dispose();
-      sunDiscGeo.dispose();
-      sunDiscMat.dispose();
-      sunGlowMat.dispose();
       orthoTexture?.dispose();
       wallGeo.dispose();
       wallCommMat.dispose();
       wallResMat.dispose();
       wallModMat.dispose();
+      buildingTrimGeo.dispose();
+      buildingTrimMat.dispose();
+      contactShadowGeo.dispose();
+      contactShadowMat.dispose();
       foundationGeo.dispose();
       foundationMat.dispose();
       gabledRoofGeo.dispose();
@@ -3183,6 +3716,8 @@ export function TerrainViewport3D({
       boulderMat.dispose();
       bushGeo.dispose();
       bushMat.dispose();
+      grassGeo.dispose();
+      grassMat.dispose();
       waterGeo.dispose();
       waterMat.dispose();
       waterDepthTex.dispose();
@@ -3201,7 +3736,7 @@ export function TerrainViewport3D({
 
   useEffect(() => {
     updateDynamicSceneRef.current?.();
-  }, [flood, riverRiseM, rain24hMm, selectedPoint, route, shelters]);
+  }, [flood, riverRiseM, rain24hMm, liveWeather, useLiveWeatherAtmo, selectedPoint, route, shelters]);
 
   useEffect(() => {
     if (cameraTrigger > 0) {

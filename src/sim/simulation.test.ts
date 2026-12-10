@@ -848,6 +848,79 @@ test('Hydrodynamic flood forces sweep vehicles, uproot riverbank trees, damage b
   assert.equal(cur.soilSaturationPct, target.soilSaturationPct);
 });
 
+test('Photorealistic outdoor lighting presets, Andean mountain ring, and procedural PBR geometries validate cleanly', async () => {
+  const { buildDistantAndeanHillsRing, computeFilmicLightingPreset } = await import('./realisticEnv');
+  const { createBuildingTrimGeometry, createOrganicTreeTrunkGeometry } = await import('./proceduralModels');
+
+  const sunny = computeFilmicLightingPreset(8);
+  const storm = computeFilmicLightingPreset(86);
+
+  assert.equal(sunny.wetness, 0);
+  assert.ok(sunny.sunIntensity > storm.sunIntensity + 1.0);
+  assert.ok(sunny.exposure > storm.exposure);
+  assert.ok(storm.wetness >= 0.95);
+  assert.ok(storm.bloomStrength > sunny.bloomStrength);
+
+  const trunkGeo = createOrganicTreeTrunkGeometry();
+  const trunkPos = trunkGeo.attributes.position;
+  assert.ok(trunkPos.count > 60, `Expected multi-branch organic tree trunk vertices, got ${trunkPos.count}`);
+  trunkGeo.dispose();
+
+  const trimGeo = createBuildingTrimGeometry();
+  assert.ok(trimGeo.attributes.position.count >= 96, 'Expected cornice and balcony ledge trim vertices');
+  trimGeo.dispose();
+
+  const hills = buildDistantAndeanHillsRing();
+  assert.equal(hills.group.children.length, 2, 'Expected 2 layered Andean mountain ridge tiers');
+  hills.dispose();
+});
+
+test('Live weather lighting handles dusk/night darkness, wind vectors, and 3D grass tuft geometry validates cleanly', async () => {
+  const { computeFilmicLightingPreset } = await import('./realisticEnv');
+  const { createGrassTuftGeometry } = await import('./proceduralModels');
+  const { describeWmoWeatherCode, getEcuadorLocalHour } = await import('../data/santoDomingoData');
+
+  const middayClear = computeFilmicLightingPreset(2, {
+    cloudCoverPct: 15,
+    localHour: 12.2,
+    isDay: true,
+    windSpeedKmh: 8,
+    windDirectionDeg: 180,
+  });
+  const nightLive = computeFilmicLightingPreset(4, {
+    cloudCoverPct: 35,
+    localHour: 21.5,
+    isDay: false,
+    windSpeedKmh: 24,
+    windDirectionDeg: 90,
+  });
+  const heavyStorm = computeFilmicLightingPreset(86);
+
+  assert.ok(middayClear.sunVisibility > 0.75 && middayClear.nightMix < 0.05);
+  assert.ok(middayClear.darknessFactor < 0.25);
+  assert.ok(middayClear.envIntensity <= 0.6, 'Restrained IBL avoids shiny plastic textures');
+
+  assert.ok(nightLive.nightMix >= 0.95);
+  assert.ok(nightLive.darknessFactor > 0.9, 'Night live weather must switch on urban lighting');
+  assert.ok(nightLive.windStrength > middayClear.windStrength);
+  assert.ok(heavyStorm.darknessFactor > 0.65, 'Heavy El Niño storm must turn on streetlamps & headlights');
+
+  const ecHour = getEcuadorLocalHour(new Date('2026-04-15T18:30:00Z'));
+  assert.equal(ecHour, 13.5);
+  assert.ok(describeWmoWeatherCode(63).toLowerCase().includes('lluvia'));
+
+  const grassGeo = createGrassTuftGeometry();
+  const posAttr = grassGeo.attributes.position;
+  const colAttr = grassGeo.attributes.color;
+  assert.ok(posAttr.count >= 25, `Expected 5-blade 3D grass tuft vertices, got ${posAttr.count}`);
+  assert.equal(colAttr.count, posAttr.count, 'Every grass vertex must carry AO root-to-tip color');
+  for (let i = 0; i < posAttr.count; i++) {
+    assert.ok(Number.isFinite(posAttr.getY(i)) && posAttr.getY(i) >= 0);
+  }
+  grassGeo.dispose();
+});
+
+
 
 
 

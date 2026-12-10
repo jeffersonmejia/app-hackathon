@@ -8,6 +8,8 @@ export interface VehicleRig {
   group: THREE.Group;
   wheels: THREE.Object3D[];
   brakeLightsMat: THREE.MeshStandardMaterial;
+  headlightBeamMat: THREE.MeshBasicMaterial;
+  headlightBeam: THREE.Mesh;
 }
 
 export interface PedestrianRig {
@@ -24,6 +26,74 @@ export interface TrafficLightRig {
   redMat: THREE.MeshStandardMaterial;
   yellowMat: THREE.MeshStandardMaterial;
   greenMat: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Builds a lush 5-blade arched 3D Chocó-Andino tropical grass tuft BufferGeometry pivoted at y=0,
+ * with per-vertex root-to-tip ambient occlusion shading (dark damp soil roots -> sunlit emerald tips).
+ */
+export function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  let vOffset = 0;
+
+  const blades = [
+    { ang: 0.0, lean: 0.052, h: 0.145, w: 0.022, ox: 0.0, oz: 0.0 },
+    { ang: 1.28, lean: 0.064, h: 0.132, w: 0.021, ox: 0.018, oz: 0.012 },
+    { ang: 2.51, lean: 0.058, h: 0.155, w: 0.022, ox: -0.016, oz: 0.014 },
+    { ang: 3.79, lean: 0.068, h: 0.125, w: 0.02, ox: -0.012, oz: -0.016 },
+    { ang: 5.04, lean: 0.056, h: 0.138, w: 0.021, ox: 0.014, oz: -0.014 },
+  ];
+
+  for (const b of blades) {
+    const dirX = Math.cos(b.ang);
+    const dirZ = Math.sin(b.ang);
+    const perpX = -dirZ;
+    const perpZ = dirX;
+    const hw0 = b.w * 0.5;
+    const hw1 = b.w * 0.34;
+    const midY = b.h * 0.54;
+    const midLean = b.lean * 0.36;
+
+    // 5 vertices per arched tapered grass blade: baseL, baseR, midL, midR, tip
+    positions.push(
+      b.ox - perpX * hw0, 0, b.oz - perpZ * hw0,
+      b.ox + perpX * hw0, 0, b.oz + perpZ * hw0,
+      b.ox + dirX * midLean - perpX * hw1, midY, b.oz + dirZ * midLean - perpZ * hw1,
+      b.ox + dirX * midLean + perpX * hw1, midY, b.oz + dirZ * midLean + perpZ * hw1,
+      b.ox + dirX * b.lean, b.h, b.oz + dirZ * b.lean,
+    );
+
+    // Upward-tilted normals for soft velvety backlit grass look
+    for (let k = 0; k < 5; k++) {
+      normals.push(dirX * 0.25, 0.96, dirZ * 0.25);
+    }
+
+    // Root-to-tip AO & chlorophyll color gradient (multiplied by per-instance tint)
+    colors.push(
+      0.34, 0.44, 0.26,
+      0.34, 0.44, 0.26,
+      0.74, 0.84, 0.56,
+      0.74, 0.84, 0.56,
+      1.0, 1.0, 0.78,
+    );
+
+    indices.push(
+      vOffset, vOffset + 1, vOffset + 2,
+      vOffset + 1, vOffset + 3, vOffset + 2,
+      vOffset + 2, vOffset + 3, vOffset + 4,
+    );
+    vOffset += 5;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  return geo;
 }
 
 /**
@@ -207,6 +277,147 @@ export function createGabledRoofGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Builds an organic multi-branch Chocó-Andino rainforest tree trunk BufferGeometry:
+ * flared buttress root collar, gently leaning tapered main trunk, and 3 diverging upper boughs
+ * merged into a single draw call for InstancedMesh forest rendering (eliminating straight-cylinder trees!).
+ */
+export function createOrganicTreeTrunkGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const appendTaperedTube = (
+    pts: [number, number, number][],
+    radii: number[],
+    radialSegs: number,
+  ) => {
+    const baseVert = positions.length / 3;
+    const up = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const fwd = new THREE.Vector3();
+    const ref = new THREE.Vector3();
+
+    for (let r = 0; r < pts.length; r++) {
+      const p = new THREE.Vector3(...pts[r]);
+      const pPrev = new THREE.Vector3(...pts[Math.max(0, r - 1)]);
+      const pNext = new THREE.Vector3(...pts[Math.min(pts.length - 1, r + 1)]);
+      up.subVectors(pNext, pPrev).normalize();
+      ref.set(Math.abs(up.y) > 0.9 ? 1 : 0, Math.abs(up.y) > 0.9 ? 0 : 1, 0);
+      right.crossVectors(up, ref).normalize();
+      fwd.crossVectors(right, up).normalize();
+
+      const rad = radii[r];
+      const vCoord = r / Math.max(1, pts.length - 1);
+      for (let s = 0; s <= radialSegs; s++) {
+        const a = (s / radialSegs) * Math.PI * 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const nx = right.x * ca + fwd.x * sa;
+        const ny = right.y * ca + fwd.y * sa;
+        const nz = right.z * ca + fwd.z * sa;
+        positions.push(p.x + nx * rad, p.y + ny * rad, p.z + nz * rad);
+        normals.push(nx, ny, nz);
+        uvs.push(s / radialSegs, vCoord);
+      }
+    }
+
+    const stride = radialSegs + 1;
+    for (let r = 0; r < pts.length - 1; r++) {
+      for (let s = 0; s < radialSegs; s++) {
+        const a = baseVert + r * stride + s;
+        const b = a + 1;
+        const d = baseVert + (r + 1) * stride + s;
+        const e = d + 1;
+        indices.push(a, d, b, b, d, e);
+      }
+    }
+  };
+
+  // Flared root buttress + naturally curved main hardwood trunk (centered around y=0..0.38, offset -0.18 so local center matches prior cylinder)
+  appendTaperedTube(
+    [
+      [0, -0.2, 0],
+      [0.008, -0.08, 0.004],
+      [0.014, 0.05, -0.006],
+      [0.006, 0.19, -0.004],
+    ],
+    [0.068, 0.044, 0.032, 0.02],
+    7,
+  );
+
+  // 3 diverging upper limbs supporting the canopy cards
+  const limbAngles = [0.3, 2.38, 4.45];
+  for (let i = 0; i < limbAngles.length; i++) {
+    const a = limbAngles[i];
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const reach = 0.13 + (i % 2) * 0.03;
+    const hTop = 0.25 + (i % 2) * 0.03;
+    appendTaperedTube(
+      [
+        [0.008, 0.09, -0.004],
+        [ca * reach * 0.55, 0.18, sa * reach * 0.55],
+        [ca * reach, hTop, sa * reach],
+      ],
+      [0.022, 0.015, 0.008],
+      5,
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Builds a lightweight merged architectural cornice + mid-floor balcony ledge trim geometry
+ * spanning a unit building box [-0.5..0.5] so urban houses gain crisp horizontal relief and
+ * cast real architectural shadows instead of looking like flat Roblox boxes.
+ */
+export function createBuildingTrimGeometry(): THREE.BufferGeometry {
+  const boxes: Array<{ w: number; h: number; d: number; y: number; z: number }> = [
+    // Top roof cornice band wrapping all 4 walls
+    { w: 1.07, h: 0.055, d: 1.07, y: 0.48, z: 0 },
+    // Mid-height concrete floor slab belt course
+    { w: 1.045, h: 0.04, d: 1.045, y: 0.0, z: 0 },
+    // Front & back cantilevered balcony slab / awning ledges
+    { w: 0.72, h: 0.038, d: 0.12, y: 0.03, z: 0.54 },
+    { w: 0.72, h: 0.038, d: 0.12, y: 0.03, z: -0.54 },
+  ];
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let vertOffset = 0;
+
+  for (const b of boxes) {
+    const tmp = new THREE.BoxGeometry(b.w, b.h, b.d);
+    const pos = tmp.attributes.position as THREE.BufferAttribute;
+    const norm = tmp.attributes.normal as THREE.BufferAttribute;
+    const idx = tmp.getIndex()!;
+    for (let i = 0; i < pos.count; i++) {
+      positions.push(pos.getX(i), pos.getY(i) + b.y, pos.getZ(i) + b.z);
+      normals.push(norm.getX(i), norm.getY(i), norm.getZ(i));
+    }
+    for (let i = 0; i < idx.count; i++) {
+      indices.push(idx.getX(i) + vertOffset);
+    }
+    vertOffset += pos.count;
+    tmp.dispose();
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
 const SHARED_LEAFY_CLUSTER_GEO = createLeafyFoliageClusterGeometry();
 
 /**
@@ -340,21 +551,36 @@ const SHARED_RIM_GEO = new THREE.CylinderGeometry(0.024, 0.024, 0.038, 10);
 SHARED_RIM_GEO.rotateZ(Math.PI / 2);
 
 const TIRE_MAT = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88, metalness: 0.05 });
-const RIM_MAT = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.28, metalness: 0.78 });
-const GLASS_MAT = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.12, metalness: 0.55 });
-const CHROME_MAT = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.6 });
+const RIM_MAT = new THREE.MeshStandardMaterial({ color: 0xd4d4d8, roughness: 0.24, metalness: 0.84 });
+const GLASS_MAT = new THREE.MeshPhysicalMaterial({
+  color: 0x0b1522,
+  roughness: 0.08,
+  metalness: 0.14,
+  clearcoat: 0.9,
+  clearcoatRoughness: 0.1,
+  envMapIntensity: 1.05,
+});
+const CHROME_MAT = new THREE.MeshStandardMaterial({
+  color: 0x334155,
+  roughness: 0.42,
+  metalness: 0.62,
+  envMapIntensity: 0.65,
+});
 const HEADLIGHT_MAT = new THREE.MeshStandardMaterial({
   color: 0xfffbeb,
   emissive: 0xfef08a,
-  emissiveIntensity: 0.85,
-  roughness: 0.2,
+  emissiveIntensity: 1.45,
+  roughness: 0.18,
 });
 const CONTACT_SHADOW_MAT = new THREE.MeshBasicMaterial({
-  color: 0x0f172a,
+  color: 0x0b121c,
   transparent: true,
-  opacity: 0.34,
+  opacity: 0.36,
   depthWrite: false,
 });
+
+const SHARED_HEADLIGHT_BEAM_GEO = new THREE.PlaneGeometry(0.46, 0.92);
+SHARED_HEADLIGHT_BEAM_GEO.rotateX(-Math.PI / 2);
 
 function createWheelAssembly(x: number, y: number, z: number): THREE.Group {
   const wheel = new THREE.Group();
@@ -383,30 +609,57 @@ export function createRealisticVehicleRig(
     roughness: 0.25,
   });
 
+  const headlightBeamMat = new THREE.MeshBasicMaterial({
+    map: textures.sunGlow,
+    color: 0xfff2c2,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -5,
+  });
+  const headlightBeam = new THREE.Mesh(SHARED_HEADLIGHT_BEAM_GEO, headlightBeamMat);
+  headlightBeam.position.set(0, 0.025, kind === 'bus' ? 0.86 : 0.68);
+  headlightBeam.scale.set(kind === 'bus' ? 1.25 : 0.95, 1, kind === 'bus' ? 1.25 : 0.95);
+  headlightBeam.visible = false;
+  group.add(headlightBeam);
+
   if (kind === 'bus') {
-    // Authentic Santo Domingo urban bus: CIA. EJECUTRANS S.A. (Hino 500 body matching the 3 attached photos!)
-    const busSideMat = new THREE.MeshStandardMaterial({
+    // Authentic Santo Domingo urban bus: CIA. EJECUTRANS S.A. (Hino 500 body with natural automotive lacquer)
+    const busSideMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       map: textures.busEjecutransSide,
-      roughness: 0.34,
-      metalness: 0.28,
+      roughness: 0.36,
+      metalness: 0.16,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.24,
+      envMapIntensity: 0.72,
     });
     const busRoofMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.busEjecutransRoof,
-      roughness: 0.42,
-      metalness: 0.16,
+      roughness: 0.62,
+      metalness: 0.08,
+      envMapIntensity: 0.35,
     });
-    const busFrontMat = new THREE.MeshStandardMaterial({
+    const busFrontMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       map: textures.busEjecutransFront,
-      roughness: 0.3,
-      metalness: 0.26,
+      roughness: 0.28,
+      metalness: 0.18,
+      clearcoat: 0.68,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.85,
     });
-    const busRearMat = new THREE.MeshStandardMaterial({
+    const busRearMat = new THREE.MeshPhysicalMaterial({
       color: 0xf24c1e,
       roughness: 0.42,
-      metalness: 0.22,
+      metalness: 0.16,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.25,
+      envMapIntensity: 0.6,
     });
     const busUnderMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
@@ -508,15 +761,24 @@ export function createRealisticVehicleRig(
       group.add(w);
     }
 
-    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.88), CONTACT_SHADOW_MAT);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadowSoft,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.96), shadowMat);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.008;
     group.add(shadow);
   } else {
-    const bodyMat = new THREE.MeshStandardMaterial({
+    const bodyMat = new THREE.MeshPhysicalMaterial({
       color: bodyHex,
-      roughness: 0.32,
-      metalness: 0.32,
+      roughness: 0.3,
+      metalness: 0.28,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 0.85,
     });
     const hull = new THREE.Mesh(kind === 'suv' ? SHARED_SUV_GEO : SHARED_SEDAN_GEO, bodyMat);
     group.add(hull);
@@ -586,48 +848,71 @@ export function createRealisticVehicleRig(
       group.add(w);
     }
 
-    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.54), CONTACT_SHADOW_MAT);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadowSoft,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.62), shadowMat);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.008;
     group.add(shadow);
   }
 
-  return { group, wheels, brakeLightsMat };
+  return { group, wheels, brakeLightsMat, headlightBeamMat, headlightBeam };
 }
 
-const PED_HEAD_GEO = new THREE.SphereGeometry(0.036, 16, 12);
-const PED_NECK_GEO = new THREE.CylinderGeometry(0.013, 0.016, 0.022, 8);
-const PED_NOSE_GEO = new THREE.ConeGeometry(0.0055, 0.012, 6);
+// Realistic 7.5-head natural human anatomical proportions (no blocky/chibi cartoon silhouette)
+const PED_HEAD_GEO = new THREE.SphereGeometry(0.025, 16, 12);
+const PED_NECK_GEO = new THREE.CylinderGeometry(0.01, 0.012, 0.018, 8);
+const PED_NOSE_GEO = new THREE.ConeGeometry(0.0042, 0.009, 6);
 PED_NOSE_GEO.rotateX(Math.PI / 2);
-const PED_EAR_GEO = new THREE.SphereGeometry(0.007, 6, 6);
-const PED_HAIR_SHORT_GEO = new THREE.SphereGeometry(0.0385, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52);
-const PED_HAIR_BOB_GEO = new THREE.SphereGeometry(0.04, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.68);
-const PED_PONYTAIL_GEO = new THREE.ConeGeometry(0.016, 0.055, 8);
-const PED_CAP_VISOR_GEO = new THREE.BoxGeometry(0.048, 0.006, 0.032);
-const PED_TORSO_GEO = new THREE.CylinderGeometry(0.037, 0.044, 0.106, 10);
-const PED_COLLAR_GEO = new THREE.TorusGeometry(0.022, 0.005, 6, 12);
+const PED_EAR_GEO = new THREE.SphereGeometry(0.0052, 6, 6);
+const PED_HAIR_SHORT_GEO = new THREE.SphereGeometry(0.0268, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.54);
+const PED_HAIR_BOB_GEO = new THREE.SphereGeometry(0.0285, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.72);
+const PED_HAIR_LONG_BACK_GEO = new THREE.CylinderGeometry(0.025, 0.021, 0.068, 10);
+const PED_PONYTAIL_GEO = new THREE.ConeGeometry(0.012, 0.048, 8);
+const PED_CAP_VISOR_GEO = new THREE.BoxGeometry(0.036, 0.0048, 0.026);
+
+// Broad shoulders tapering cleanly to waist + distinct hips/pelvis
+const PED_TORSO_GEO = new THREE.CylinderGeometry(0.042, 0.033, 0.105, 12);
+const PED_HIPS_GEO = new THREE.CylinderGeometry(0.034, 0.036, 0.034, 10);
+const PED_SHOULDER_CAP_GEO = new THREE.SphereGeometry(0.016, 8, 8);
+const PED_COLLAR_GEO = new THREE.TorusGeometry(0.016, 0.004, 6, 12);
 PED_COLLAR_GEO.rotateX(Math.PI / 2);
-const PED_BELT_GEO = new THREE.CylinderGeometry(0.0445, 0.0445, 0.012, 10);
-const PED_LIMB_GEO = new THREE.CapsuleGeometry(0.014, 0.068, 4, 6);
-const PED_ARM_GEO = new THREE.CapsuleGeometry(0.011, 0.056, 4, 6);
-const PED_SHOE_GEO = new THREE.BoxGeometry(0.024, 0.016, 0.042);
-const PED_BACKPACK_GEO = new THREE.BoxGeometry(0.058, 0.072, 0.032);
-const UMBRELLA_CANOPY_GEO = new THREE.ConeGeometry(0.115, 0.048, 8);
-const UMBRELLA_STICK_GEO = new THREE.CylinderGeometry(0.005, 0.005, 0.16, 5);
-const PED_SHADOW_GEO = new THREE.CircleGeometry(0.068, 10);
+const PED_BELT_GEO = new THREE.CylinderGeometry(0.035, 0.035, 0.01, 10);
+
+// Sculpted tapered thigh + lower leg trousers + realistic sneakers with rubber soles
+const PED_THIGH_GEO = new THREE.CylinderGeometry(0.0165, 0.0135, 0.066, 8);
+const PED_SHIN_GEO = new THREE.CylinderGeometry(0.013, 0.0105, 0.064, 8);
+const PED_SHOE_GEO = new THREE.BoxGeometry(0.021, 0.013, 0.042);
+const PED_SHOE_SOLE_GEO = new THREE.BoxGeometry(0.022, 0.0045, 0.044);
+
+// Two-part arm: sleeve upper arm + bare skin forearm (or jacket cuff) + hand
+const PED_UPPER_ARM_GEO = new THREE.CylinderGeometry(0.0125, 0.0108, 0.048, 8);
+const PED_FOREARM_GEO = new THREE.CylinderGeometry(0.0102, 0.0085, 0.048, 8);
+const PED_HAND_GEO = new THREE.SphereGeometry(0.0092, 6, 6);
+
+const PED_BACKPACK_GEO = new THREE.BoxGeometry(0.056, 0.074, 0.03);
+const UMBRELLA_CANOPY_GEO = new THREE.ConeGeometry(0.125, 0.046, 10);
+const UMBRELLA_STICK_GEO = new THREE.CylinderGeometry(0.0042, 0.0042, 0.17, 5);
+const PED_SHADOW_GEO = new THREE.CircleGeometry(0.072, 12);
 PED_SHADOW_GEO.rotateX(-Math.PI / 2);
 
-const SHOE_MAT = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
-const BELT_MAT = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.72 });
-const COLLAR_MAT = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 });
-const HAIR_DARK_MAT = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.88 });
-const HAIR_CHESTNUT_MAT = new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.86 });
-const CAP_BLUE_MAT = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.72 });
-const UMBRELLA_STICK_MAT = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 });
+const SHOE_MAT = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.9, envMapIntensity: 0.2 });
+const SHOE_SOLE_MAT = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.92, envMapIntensity: 0.15 });
+const BELT_MAT = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.82, envMapIntensity: 0.2 });
+const COLLAR_MAT = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.9, envMapIntensity: 0.18 });
+const HAIR_DARK_MAT = new THREE.MeshStandardMaterial({ color: 0x171412, roughness: 0.92, envMapIntensity: 0.18 });
+const HAIR_CHESTNUT_MAT = new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.9, envMapIntensity: 0.2 });
+const CAP_BLUE_MAT = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.88, envMapIntensity: 0.2 });
+const UMBRELLA_STICK_MAT = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.4 });
 
 /**
- * Builds an articulated 3D citizen with crisp painted facial features (eyes, eyebrows, nose, smile),
- * sculpted 3D nose/ears/neck, distinct hairstyles, collar & belt detail, and automatic rain umbrella.
+ * Builds a naturally proportioned (~7.5 heads tall) articulated 3D Santo Domingo citizen
+ * with broad shoulders, tapered torso/hips, sleeves + skin forearms, sculpted thighs/shins/sneakers,
+ * oval head with facial features, varied hairstyles, and automatic rain umbrella.
  */
 export function createRealisticPedestrianRig(opts: {
   shirtHex: number;
@@ -640,102 +925,142 @@ export function createRealisticPedestrianRig(opts: {
 }): PedestrianRig {
   const group = new THREE.Group();
 
-  const shirtMat = new THREE.MeshStandardMaterial({ color: opts.shirtHex, roughness: 0.78 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: opts.pantsHex, roughness: 0.86 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: opts.skinHex, roughness: 0.7 });
+  const shirtMat = new THREE.MeshStandardMaterial({
+    color: opts.shirtHex,
+    roughness: 0.9,
+    metalness: 0.0,
+    envMapIntensity: 0.2,
+  });
+  const pantsMat = new THREE.MeshStandardMaterial({
+    color: opts.pantsHex,
+    roughness: 0.92,
+    metalness: 0.0,
+    envMapIntensity: 0.18,
+  });
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: opts.skinHex,
+    roughness: 0.78,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
+  });
   const faceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: opts.faceTexture,
-    roughness: 0.68,
-    metalness: 0.02,
+    roughness: 0.76,
+    metalness: 0.0,
+    envMapIntensity: 0.22,
   });
 
-  // Torso + collar + waist belt
+  // Sculpted upper torso (wider shoulders -> tapered waist) + hips + collar + belt
   const torso = new THREE.Mesh(PED_TORSO_GEO, shirtMat);
-  torso.position.y = 0.155;
+  torso.position.y = 0.205;
+  torso.scale.set(1.06, 1.0, 0.72);
+  const hips = new THREE.Mesh(PED_HIPS_GEO, pantsMat);
+  hips.position.y = 0.142;
+  hips.scale.set(1.02, 1.0, 0.74);
+  const shoulderL = new THREE.Mesh(PED_SHOULDER_CAP_GEO, shirtMat);
+  shoulderL.position.set(-0.043, 0.244, 0);
+  const shoulderR = new THREE.Mesh(PED_SHOULDER_CAP_GEO, shirtMat);
+  shoulderR.position.set(0.043, 0.244, 0);
   const collar = new THREE.Mesh(PED_COLLAR_GEO, COLLAR_MAT);
-  collar.position.y = 0.207;
+  collar.position.y = 0.258;
   const belt = new THREE.Mesh(PED_BELT_GEO, BELT_MAT);
-  belt.position.y = 0.108;
-  group.add(torso, collar, belt);
+  belt.position.y = 0.155;
+  belt.scale.set(1.03, 1.0, 0.74);
+  group.add(torso, hips, shoulderL, shoulderR, collar, belt);
 
-  // Neck + Textured Head (rotated -PI/2 around Y so Canvas u=0.5 face points straight along +Z!)
+  // Naturally proportioned neck & oval head (rotated -PI/2 around Y so Canvas u=0.5 face points straight along +Z!)
   const neck = new THREE.Mesh(PED_NECK_GEO, skinMat);
-  neck.position.y = 0.214;
+  neck.position.y = 0.266;
 
   const head = new THREE.Mesh(PED_HEAD_GEO, faceMat);
-  head.position.y = 0.246;
+  head.position.y = 0.296;
+  head.scale.set(0.9, 1.12, 0.96);
   head.rotation.y = -Math.PI / 2;
 
   // Sculpted 3D nose & ears catching natural directional sunlight
   const nose = new THREE.Mesh(PED_NOSE_GEO, skinMat);
-  nose.position.set(0, 0.243, 0.036);
+  nose.position.set(0, 0.294, 0.025);
   const earL = new THREE.Mesh(PED_EAR_GEO, skinMat);
-  earL.position.set(-0.035, 0.245, 0);
+  earL.position.set(-0.023, 0.295, 0);
   const earR = new THREE.Mesh(PED_EAR_GEO, skinMat);
-  earR.position.set(0.035, 0.245, 0);
+  earR.position.set(0.023, 0.295, 0);
   group.add(neck, head, nose, earL, earR);
 
-  // Varied 3D hairstyles (short crop, bob, ponytail, baseball cap)
+  // Varied realistic 3D hairstyles (short crop, flowing shoulder hair, high ponytail, cap)
   const hairMat = opts.hairStyle === 2 ? HAIR_CHESTNUT_MAT : HAIR_DARK_MAT;
   if (opts.hairStyle === 0) {
     const hair = new THREE.Mesh(PED_HAIR_SHORT_GEO, hairMat);
-    hair.position.set(0, 0.25, -0.005);
+    hair.position.set(0, 0.301, -0.004);
+    hair.scale.set(0.92, 1.08, 0.98);
     hair.rotation.x = -0.18;
     group.add(hair);
   } else if (opts.hairStyle === 1) {
     const hair = new THREE.Mesh(PED_HAIR_BOB_GEO, hairMat);
-    hair.position.set(0, 0.248, -0.008);
-    hair.rotation.x = -0.28;
-    group.add(hair);
+    hair.position.set(0, 0.299, -0.006);
+    hair.scale.set(0.95, 1.08, 1.0);
+    hair.rotation.x = -0.24;
+    const longBack = new THREE.Mesh(PED_HAIR_LONG_BACK_GEO, hairMat);
+    longBack.position.set(0, 0.266, -0.015);
+    longBack.scale.set(0.95, 1.0, 0.55);
+    group.add(hair, longBack);
   } else if (opts.hairStyle === 2) {
     const hair = new THREE.Mesh(PED_HAIR_SHORT_GEO, hairMat);
-    hair.position.set(0, 0.25, -0.006);
+    hair.position.set(0, 0.301, -0.004);
+    hair.scale.set(0.93, 1.08, 0.98);
     hair.rotation.x = -0.2;
     const pony = new THREE.Mesh(PED_PONYTAIL_GEO, hairMat);
-    pony.position.set(0, 0.236, -0.044);
-    pony.rotation.x = 0.52;
+    pony.position.set(0, 0.286, -0.032);
+    pony.rotation.x = 0.55;
     group.add(hair, pony);
   } else {
     const capDome = new THREE.Mesh(PED_HAIR_SHORT_GEO, CAP_BLUE_MAT);
-    capDome.position.set(0, 0.252, -0.002);
+    capDome.position.set(0, 0.304, -0.002);
+    capDome.scale.set(0.94, 1.05, 1.0);
     const visor = new THREE.Mesh(PED_CAP_VISOR_GEO, CAP_BLUE_MAT);
-    visor.position.set(0, 0.262, 0.036);
-    visor.rotation.x = 0.14;
+    visor.position.set(0, 0.309, 0.025);
+    visor.rotation.x = 0.12;
     group.add(capDome, visor);
   }
 
   if (opts.hasBackpack) {
     const pack = new THREE.Mesh(
       PED_BACKPACK_GEO,
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9, envMapIntensity: 0.18 }),
     );
-    pack.position.set(0, 0.162, -0.048);
+    pack.position.set(0, 0.208, -0.04);
     group.add(pack);
   }
 
   const makeLeg = (xOff: number): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(xOff, 0.105, 0);
-    const legMesh = new THREE.Mesh(PED_LIMB_GEO, pantsMat);
-    legMesh.position.y = -0.048;
+    pivot.position.set(xOff, 0.132, 0);
+    const thigh = new THREE.Mesh(PED_THIGH_GEO, pantsMat);
+    thigh.position.y = -0.034;
+    const shin = new THREE.Mesh(PED_SHIN_GEO, pantsMat);
+    shin.position.set(0, -0.095, -0.002);
     const shoe = new THREE.Mesh(PED_SHOE_GEO, SHOE_MAT);
-    shoe.position.set(0, -0.095, 0.008);
-    pivot.add(legMesh, shoe);
+    shoe.position.set(0, -0.125, 0.009);
+    const sole = new THREE.Mesh(PED_SHOE_SOLE_GEO, SHOE_SOLE_MAT);
+    sole.position.set(0, -0.131, 0.009);
+    pivot.add(thigh, shin, shoe, sole);
     return pivot;
   };
-  const leftLeg = makeLeg(-0.022);
-  const rightLeg = makeLeg(0.022);
+  const leftLeg = makeLeg(-0.02);
+  const rightLeg = makeLeg(0.02);
   group.add(leftLeg, rightLeg);
 
+  const isLongSleeve = opts.hairStyle === 3 || opts.hasBackpack;
   const makeArm = (xOff: number): THREE.Group => {
     const pivot = new THREE.Group();
-    pivot.position.set(xOff, 0.195, 0);
-    const armMesh = new THREE.Mesh(PED_ARM_GEO, shirtMat);
-    armMesh.position.y = -0.036;
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.011, 6, 6), skinMat);
-    hand.position.y = -0.072;
-    pivot.add(armMesh, hand);
+    pivot.position.set(xOff, 0.242, 0);
+    const upperArm = new THREE.Mesh(PED_UPPER_ARM_GEO, shirtMat);
+    upperArm.position.y = -0.025;
+    const forearm = new THREE.Mesh(PED_FOREARM_GEO, isLongSleeve ? shirtMat : skinMat);
+    forearm.position.set(0, -0.068, 0.003);
+    const hand = new THREE.Mesh(PED_HAND_GEO, skinMat);
+    hand.position.set(0, -0.096, 0.004);
+    pivot.add(upperArm, forearm, hand);
     return pivot;
   };
   const leftArm = makeArm(-0.048);
@@ -743,16 +1068,17 @@ export function createRealisticPedestrianRig(opts: {
   group.add(leftArm, rightArm);
 
   const umbrella = new THREE.Group();
-  umbrella.position.set(0.035, 0.265, 0.01);
-  umbrella.rotation.z = -0.1;
+  umbrella.position.set(0.036, 0.305, 0.012);
+  umbrella.rotation.z = -0.08;
   const stick = new THREE.Mesh(UMBRELLA_STICK_GEO, UMBRELLA_STICK_MAT);
   stick.position.y = 0.02;
   const canopy = new THREE.Mesh(
     UMBRELLA_CANOPY_GEO,
     new THREE.MeshStandardMaterial({
       color: opts.umbrellaHex,
-      roughness: 0.45,
-      metalness: 0.08,
+      roughness: 0.72,
+      metalness: 0.02,
+      envMapIntensity: 0.3,
       side: THREE.DoubleSide,
     }),
   );
@@ -762,7 +1088,7 @@ export function createRealisticPedestrianRig(opts: {
   group.add(umbrella);
 
   const shadow = new THREE.Mesh(PED_SHADOW_GEO, CONTACT_SHADOW_MAT);
-  shadow.position.y = 0.006;
+  shadow.position.y = 0.005;
   group.add(shadow);
 
   return { group, leftLeg, rightLeg, leftArm, rightArm, umbrella };
@@ -1089,12 +1415,13 @@ export function buildSeatedUrbanCharacterGroup(opts: {
   neck.position.set(0, 0.174, 0.022);
 
   const head = new THREE.Mesh(PED_HEAD_GEO, faceMat);
-  head.position.set(0, 0.204, 0.028);
+  head.position.set(0, 0.206, 0.026);
+  head.scale.set(0.95, 1.08, 0.96);
   head.rotation.y = -Math.PI / 2;
   head.rotation.z = 0.16; // head slightly tilted forward resting
 
   const nose = new THREE.Mesh(PED_NOSE_GEO, skinMat);
-  nose.position.set(0, 0.198, 0.064);
+  nose.position.set(0, 0.201, 0.052);
 
   rigRoot.add(torso, hoodCowl, neck, head, nose);
 
@@ -1115,14 +1442,17 @@ export function buildSeatedUrbanCharacterGroup(opts: {
     rigRoot.add(thigh, shin, shoe);
   }
 
-  // Arms resting forward onto knees
-  for (const xOff of [-0.046, 0.046]) {
-    const arm = new THREE.Mesh(PED_ARM_GEO, hoodieMat);
-    arm.position.set(xOff, 0.118, 0.038);
-    arm.rotation.x = -0.68;
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.011, 6, 6), skinMat);
-    hand.position.set(xOff * 0.8, 0.086, 0.068);
-    rigRoot.add(arm, hand);
+  // Arms resting forward onto knees (sleeved upper arm + forearm + hand)
+  for (const xOff of [-0.044, 0.044]) {
+    const upperArm = new THREE.Mesh(PED_UPPER_ARM_GEO, hoodieMat);
+    upperArm.position.set(xOff, 0.132, 0.026);
+    upperArm.rotation.x = -0.58;
+    const forearm = new THREE.Mesh(PED_FOREARM_GEO, hoodieMat);
+    forearm.position.set(xOff * 0.88, 0.102, 0.054);
+    forearm.rotation.x = -0.95;
+    const hand = new THREE.Mesh(PED_HAND_GEO, skinMat);
+    hand.position.set(xOff * 0.8, 0.086, 0.072);
+    rigRoot.add(upperArm, forearm, hand);
   }
 
   // Optional worn backpack & folded cardboard/blanket bundle resting beside feet

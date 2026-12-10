@@ -41,6 +41,42 @@ export interface WeatherDayForecast {
   soilMoisturePct: number;
 }
 
+export interface LiveCurrentWeather {
+  temperatureC: number;
+  humidityPct: number;
+  precipitationMmHr: number;
+  rain24hTodayMm: number;
+  weatherCode: number;
+  weatherLabel: string;
+  cloudCoverPct: number;
+  windSpeedKmh: number;
+  windDirectionDeg: number;
+  isDay: boolean;
+  /** Fractional local hour in America/Guayaquil (UTC-5), e.g. 14.5 = 14:30 */
+  localHour: number;
+  observedAt: string;
+}
+
+export function describeWmoWeatherCode(code: number): string {
+  if (code === 0) return 'Despejado';
+  if (code === 1) return 'Mayormente despejado';
+  if (code === 2) return 'Parcialmente nublado';
+  if (code === 3) return 'Nublado';
+  if (code === 45 || code === 48) return 'Neblina';
+  if (code >= 51 && code <= 57) return 'Llovizna';
+  if (code >= 61 && code <= 65) return code >= 65 ? 'Lluvia fuerte' : 'Lluvia';
+  if (code >= 80 && code <= 82) return code >= 82 ? 'Aguacero fuerte' : 'Chubascos';
+  if (code >= 95) return 'Tormenta eléctrica';
+  return 'Clima húmedo';
+}
+
+export function getEcuadorLocalHour(date: Date = new Date()): number {
+  // Santo Domingo, Ecuador is America/Guayaquil (UTC-5 year-round, no DST)
+  const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes();
+  const ecMinutes = ((utcMinutes - 5 * 60) % (24 * 60) + 24 * 60) % (24 * 60);
+  return ecMinutes / 60;
+}
+
 // Única zona delimitada y calibrada con ortofoto Esri + OpenStreetMap + Copernicus DEM
 export const CORRIDOR_NAME = 'Barrio Zaracay, Ribera del Río Pove (Santo Domingo)';
 

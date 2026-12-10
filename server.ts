@@ -8,6 +8,9 @@ import {
   CACHED_WEATHER_FORECAST,
   CORRIDOR_CENTER,
   CORRIDOR_BOUNDS,
+  describeWmoWeatherCode,
+  getEcuadorLocalHour,
+  type LiveCurrentWeather,
   type WeatherDayForecast,
 } from './src/data/santoDomingoData.ts';
 import { classifyInamhiLitoral } from './src/sim/inamhi.ts';
@@ -88,12 +91,24 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function parseIsoLocalHour(isoStr: string | undefined): number {
+  if (isoStr) {
+    const match = isoStr.match(/T(\d{2}):(\d{2})/);
+    if (match) {
+      return Number(match[1]) + Number(match[2]) / 60;
+    }
+  }
+  return getEcuadorLocalHour();
+}
+
 async function fetchOpenMeteoForecast(): Promise<{
   source: 'live' | 'cache';
+  current: LiveCurrentWeather;
   days: (WeatherDayForecast & { inamhi: ReturnType<typeof classifyInamhiLitoral> })[];
 }> {
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${CORRIDOR_CENTER.lat}&longitude=${CORRIDOR_CENTER.lon}` +
+    `&current=temperature_2m,relative_humidity_2m,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m` +
     `&daily=precipitation_sum,rain_sum,precipitation_probability_max,wind_speed_10m_max` +
     `&hourly=soil_moisture_0_to_7cm&timezone=America%2FGuayaquil&forecast_days=3`;
 
@@ -108,6 +123,18 @@ async function fetchOpenMeteoForecast(): Promise<{
     }
 
     const json = (await resp.json()) as {
+      current?: {
+        time?: string;
+        temperature_2m?: number;
+        relative_humidity_2m?: number;
+        is_day?: number;
+        precipitation?: number;
+        rain?: number;
+        weather_code?: number;
+        cloud_cover?: number;
+        wind_speed_10m?: number;
+        wind_direction_10m?: number;
+      };
       daily?: {
         time?: string[];
         precipitation_sum?: number[];
@@ -151,10 +178,45 @@ async function fetchOpenMeteoForecast(): Promise<{
       };
     });
 
-    return { source: 'live', days };
+    const cur = json.current ?? {};
+    const localHour = parseIsoLocalHour(cur.time);
+    const weatherCode = Math.round(cur.weather_code ?? 2);
+    const current: LiveCurrentWeather = {
+      temperatureC: Math.round((cur.temperature_2m ?? 24) * 10) / 10,
+      humidityPct: Math.round(cur.relative_humidity_2m ?? 82),
+      precipitationMmHr: Math.round((cur.precipitation ?? cur.rain ?? 0) * 10) / 10,
+      rain24hTodayMm: days[0].precipitationMm,
+      weatherCode,
+      weatherLabel: describeWmoWeatherCode(weatherCode),
+      cloudCoverPct: Math.max(0, Math.min(100, Math.round(cur.cloud_cover ?? 55))),
+      windSpeedKmh: Math.round((cur.wind_speed_10m ?? days[0].windMaxKmh * 0.55) * 10) / 10,
+      windDirectionDeg: Math.round(cur.wind_direction_10m ?? 225),
+      isDay: typeof cur.is_day === 'number' ? cur.is_day === 1 : localHour >= 6.1 && localHour <= 18.3,
+      localHour,
+      observedAt: cur.time ?? new Date().toISOString(),
+    };
+
+    return { source: 'live', current, days };
   } catch {
+    const localHour = getEcuadorLocalHour();
+    const isDay = localHour >= 6.1 && localHour <= 18.3;
+    const today = CACHED_WEATHER_FORECAST[0];
     return {
       source: 'cache',
+      current: {
+        temperatureC: isDay ? 25.2 : 20.8,
+        humidityPct: 84,
+        precipitationMmHr: today.precipitationMm > 20 ? 2.4 : 0.4,
+        rain24hTodayMm: today.precipitationMm,
+        weatherCode: today.precipitationMm > 20 ? 61 : 2,
+        weatherLabel: today.precipitationMm > 20 ? 'Lluvia' : 'Parcialmente nublado',
+        cloudCoverPct: today.precipitationMm > 20 ? 78 : 52,
+        windSpeedKmh: Math.round(today.windMaxKmh * 0.6),
+        windDirectionDeg: 225,
+        isDay,
+        localHour,
+        observedAt: new Date().toISOString(),
+      },
       days: CACHED_WEATHER_FORECAST.map((d) => ({
         ...d,
         inamhi: classifyInamhiLitoral(d.precipitationMm),

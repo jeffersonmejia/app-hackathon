@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  createNormalMapFromHeightCanvas,
+  createSoftContactShadowTexture,
+} from './realisticEnv';
 
 export interface ZaracayTextureBundle {
   facadeCommercial: THREE.CanvasTexture;
@@ -16,12 +20,18 @@ export interface ZaracayTextureBundle {
   flagSantoDomingo: THREE.CanvasTexture;
   flagProvincia: THREE.CanvasTexture;
   facadeBump: THREE.CanvasTexture;
+  facadeNormal: THREE.CanvasTexture;
+  facadeRoughness: THREE.CanvasTexture;
+  facadeEmissive: THREE.CanvasTexture;
   roofZinc: THREE.CanvasTexture;
   roofTerracotta: THREE.CanvasTexture;
   roofBump: THREE.CanvasTexture;
+  roofNormal: THREE.CanvasTexture;
   bridgeAsphalt: THREE.CanvasTexture;
   streetAsphaltAvenida: THREE.CanvasTexture;
   streetAsphaltCalle: THREE.CanvasTexture;
+  asphaltNormal: THREE.CanvasTexture;
+  asphaltRoughness: THREE.CanvasTexture;
   sidewalkTile: THREE.CanvasTexture;
   zebraCrosswalk: THREE.CanvasTexture;
   plazaPaver: THREE.CanvasTexture;
@@ -32,8 +42,15 @@ export interface ZaracayTextureBundle {
   foliageCanopyAlpha: THREE.CanvasTexture;
   treeBark: THREE.CanvasTexture;
   treeBarkBump: THREE.CanvasTexture;
+  barkNormal: THREE.CanvasTexture;
   concreteWeathered: THREE.CanvasTexture;
+  concreteNormal: THREE.CanvasTexture;
   riverbedStone: THREE.CanvasTexture;
+  riverbedNormal: THREE.CanvasTexture;
+  waterNormal: THREE.CanvasTexture;
+  waterFoam: THREE.CanvasTexture;
+  grassTurf: THREE.CanvasTexture;
+  contactShadowSoft: THREE.CanvasTexture;
   sunGlow: THREE.CanvasTexture;
   cloudPuffSoft: THREE.CanvasTexture;
   valleyGround: THREE.CanvasTexture;
@@ -130,6 +147,15 @@ function createCommercialFacade(maxAniso: number): THREE.CanvasTexture {
         }
         ctx.fillStyle = '#e5e0d5';
         ctx.fillRect(wx - 6, wy + wh, ww + 12, 7);
+        // Subtle humid tropical rain-runoff drip stains under concrete window sills
+        const dripGrad = ctx.createLinearGradient(0, wy + wh + 7, 0, wy + wh + 32);
+        dripGrad.addColorStop(0, 'rgba(38, 44, 48, 0.24)');
+        dripGrad.addColorStop(1, 'rgba(38, 44, 48, 0)');
+        ctx.fillStyle = dripGrad;
+        ctx.fillRect(wx - 4, wy + wh + 7, ww + 8, 25);
+        // Subtle interior curtain/blind variation inside glass panes
+        ctx.fillStyle = (f + w) % 2 === 0 ? 'rgba(255, 244, 214, 0.16)' : 'rgba(15, 23, 42, 0.24)';
+        ctx.fillRect(wx + 6, wy + 6, (ww - 12) * 0.45, wh - 12);
       }
     } else {
       for (let s = 0; s < 4; s++) {
@@ -141,7 +167,7 @@ function createCommercialFacade(maxAniso: number): THREE.CanvasTexture {
         ctx.fillRect(sx, sy + 24, sw, sh - 24);
         ctx.fillStyle = '#475569';
         ctx.fillRect(sx + 6, sy + 32, sw - 12, sh - 44);
-        ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.24)';
         ctx.fillRect(sx + 10, sy + 38, sw - 20, 48);
         ctx.fillStyle = '#f8fafc';
         ctx.fillRect(sx, sy - 6, sw, 18);
@@ -156,85 +182,131 @@ function createCommercialFacade(maxAniso: number): THREE.CanvasTexture {
       }
     }
   }
+  // Subtle sidewalk-level splashback & ground ambient-occlusion darkening
+  const baseAo = ctx.createLinearGradient(0, 448, 0, 512);
+  baseAo.addColorStop(0, 'rgba(20, 26, 30, 0)');
+  baseAo.addColorStop(1, 'rgba(20, 26, 30, 0.34)');
+  ctx.fillStyle = baseAo;
+  ctx.fillRect(0, 448, 512, 64);
+
   return finalizeTexture(c, maxAniso, true);
 }
 
 /**
- * Facade 2: Residential Barrio Zaracay concrete/stucco houses
+ * Facade 2: Residential Barrio Zaracay concrete/stucco houses with tropical weathering
  */
 function createResidentialFacade(maxAniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(512, 512);
-  ctx.fillStyle = '#eae4d8';
+  ctx.fillStyle = '#e5ded2';
   ctx.fillRect(0, 0, 512, 512);
 
-  for (let i = 0; i < 480; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(80,70,55,0.04)' : 'rgba(255,255,255,0.04)';
-    ctx.fillRect(hashSeed(i * 4.3) * 512, hashSeed(i * 6.9) * 512, 10, 5);
+  for (let i = 0; i < 1100; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(65,58,48,0.05)' : 'rgba(255,255,255,0.045)';
+    ctx.fillRect(hashSeed(i * 4.3) * 512, hashSeed(i * 6.9) * 512, 6 + hashSeed(i) * 6, 4);
   }
+  // Subtle roof-eave top shadow & humid vertical rain streaks
+  const topEave = ctx.createLinearGradient(0, 0, 0, 38);
+  topEave.addColorStop(0, 'rgba(28, 34, 40, 0.32)');
+  topEave.addColorStop(1, 'rgba(28, 34, 40, 0)');
+  ctx.fillStyle = topEave;
+  ctx.fillRect(0, 0, 512, 38);
 
   const rows = 2;
   const fh = 512 / rows;
   for (let f = 0; f < rows; f++) {
     const y0 = f * fh;
-    ctx.fillStyle = '#d4cec2';
+    ctx.fillStyle = '#cfc8bb';
     ctx.fillRect(0, y0, 512, 14);
+    ctx.fillStyle = 'rgba(30, 36, 42, 0.16)';
+    ctx.fillRect(0, y0 + 14, 512, 8);
     for (let w = 0; w < 3; w++) {
       const wx = 38 + w * 158;
       const wy = y0 + 54;
       const ww = 104;
       const wh = f === 1 && w === 1 ? 168 : 112;
-      ctx.fillStyle = '#293548';
+      ctx.fillStyle = '#1e293b';
       ctx.fillRect(wx, wy, ww, wh);
       if (f === 1 && w === 1) {
-        ctx.fillStyle = '#6b442a';
+        ctx.fillStyle = '#633d24';
         ctx.fillRect(wx + 8, wy + 8, ww - 16, wh - 8);
-        ctx.fillStyle = '#4a2e1b';
+        ctx.fillStyle = '#3f2414';
         ctx.fillRect(wx + 18, wy + 22, ww - 36, 56);
       } else {
-        ctx.fillStyle = '#4e6985';
+        const glassG = ctx.createLinearGradient(wx, wy, wx + ww, wy + wh);
+        glassG.addColorStop(0, '#506f8c');
+        glassG.addColorStop(0.5, '#2b445e');
+        glassG.addColorStop(1, '#162536');
+        ctx.fillStyle = glassG;
         ctx.fillRect(wx + 6, wy + 6, ww - 12, wh - 12);
-        ctx.fillStyle = '#e2e8f0';
+        // Warm interior curtain hints
+        ctx.fillStyle = w % 2 === 0 ? 'rgba(255, 240, 200, 0.14)' : 'rgba(15, 23, 42, 0.22)';
+        ctx.fillRect(wx + 8, wy + 8, 36, wh - 16);
+        ctx.fillStyle = '#d8dee6';
         ctx.fillRect(wx + ww / 2 - 2, wy + 4, 4, wh - 8);
         ctx.fillStyle = 'rgba(255,255,255,0.45)';
         ctx.fillRect(wx + 4, wy + wh * 0.5, ww - 8, 3);
       }
-      ctx.strokeStyle = '#f8f6f2';
+      ctx.strokeStyle = '#f2eee6';
       ctx.lineWidth = 6;
       ctx.strokeRect(wx - 3, wy - 3, ww + 6, wh + 6);
+      // Sill runoff stain
+      const stain = ctx.createLinearGradient(0, wy + wh + 4, 0, wy + wh + 28);
+      stain.addColorStop(0, 'rgba(42, 48, 44, 0.22)');
+      stain.addColorStop(1, 'rgba(42, 48, 44, 0)');
+      ctx.fillStyle = stain;
+      ctx.fillRect(wx - 2, wy + wh + 4, ww + 4, 24);
     }
   }
+  const baseAo = ctx.createLinearGradient(0, 444, 0, 512);
+  baseAo.addColorStop(0, 'rgba(24, 28, 24, 0)');
+  baseAo.addColorStop(1, 'rgba(24, 28, 24, 0.36)');
+  ctx.fillStyle = baseAo;
+  ctx.fillRect(0, 444, 512, 68);
+
   return finalizeTexture(c, maxAniso, true);
 }
 
 /**
- * Facade 3: Modern Hotel / Municipal / Office glass curtain facade
+ * Facade 3: Modern Hotel / Municipal / Office architectural curtain-glass facade
  */
 function createModernGlassFacade(maxAniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(512, 512);
-  ctx.fillStyle = '#dfe4e8';
+  ctx.fillStyle = '#d5dce3';
   ctx.fillRect(0, 0, 512, 512);
 
   const floors = 4;
   const fh = 512 / floors;
   for (let f = 0; f < floors; f++) {
     const y0 = f * fh;
-    ctx.fillStyle = '#cbd2d9';
+    ctx.fillStyle = '#bec7d0';
     ctx.fillRect(0, y0, 512, 34);
-    ctx.fillStyle = '#eef2f5';
+    ctx.fillStyle = '#e5ebf0';
     ctx.fillRect(0, y0 + 28, 512, 6);
 
     const grad = ctx.createLinearGradient(0, y0 + 34, 0, y0 + fh);
-    grad.addColorStop(0, '#1e3a5f');
-    grad.addColorStop(0.45, '#3b6b94');
-    grad.addColorStop(1, '#1b314d');
+    grad.addColorStop(0, '#17304d');
+    grad.addColorStop(0.42, '#35648c');
+    grad.addColorStop(0.75, '#1f4161');
+    grad.addColorStop(1, '#122438');
     ctx.fillStyle = grad;
     ctx.fillRect(14, y0 + 34, 484, fh - 38);
 
-    ctx.fillStyle = '#cbd5e1';
-    for (let x = 14; x <= 498; x += 60) {
+    // Subtle interior office ceiling strip highlights & window blinds behind reflective glazing
+    for (let x = 14; x < 494; x += 60) {
+      if (hashSeed(f * 13 + x * 0.17) > 0.45) {
+        ctx.fillStyle = 'rgba(245, 242, 224, 0.16)';
+        ctx.fillRect(x + 6, y0 + 40, 48, 26);
+      }
+      ctx.fillStyle = '#b9c4cf';
       ctx.fillRect(x, y0 + 34, 5, fh - 38);
     }
   }
+  const baseAo = ctx.createLinearGradient(0, 456, 0, 512);
+  baseAo.addColorStop(0, 'rgba(15, 23, 34, 0)');
+  baseAo.addColorStop(1, 'rgba(15, 23, 34, 0.30)');
+  ctx.fillStyle = baseAo;
+  ctx.fillRect(0, 456, 512, 56);
+
   return finalizeTexture(c, maxAniso, true);
 }
 
@@ -731,68 +803,132 @@ export function createStreetNameDecalTexture(
   return finalizeTexture(c, maxAniso, true);
 }
 
-function createFacadeBumpMap(maxAniso: number): THREE.CanvasTexture {
+function createFacadePbrMaps(
+  maxAniso: number,
+): [THREE.CanvasTexture, THREE.CanvasTexture, THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = makeCanvas(256, 256);
+  const [r, rctx] = makeCanvas(256, 256);
+  const [e, ectx] = makeCanvas(256, 256);
+
+  // Stucco wall height + genuine matte stucco roughness (0.96 -> 246) + pure black emissive walls
   ctx.fillStyle = '#c8c8c8';
   ctx.fillRect(0, 0, 256, 256);
+  rctx.fillStyle = '#f5f5f5';
+  rctx.fillRect(0, 0, 256, 256);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, 256, 256);
+
+  // Subtle fine stucco grain on height
+  for (let i = 0; i < 900; i++) {
+    const gx = hashSeed(i * 5.7) * 256;
+    const gy = hashSeed(i * 9.3) * 256;
+    const v = 186 + Math.floor(hashSeed(i * 3.1) * 28);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(gx, gy, 3, 3);
+  }
+
   const floors = 3;
   const fh = 256 / floors;
+  const warmTones = ['#ffd994', '#ffe7b8', '#ffca78', '#fff1d0'];
   for (let f = 0; f < floors; f++) {
     const y0 = Math.round(f * fh);
+    // Protruding floor slab cornice
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, y0, 256, 7);
+    rctx.fillStyle = '#efefef';
+    rctx.fillRect(0, y0, 256, 7);
     for (let w = 0; w < 4; w++) {
-      ctx.fillStyle = '#383838';
+      // Recessed window opening (dark in height, realistic architectural glass roughness ~0.26)
+      ctx.fillStyle = '#303030';
       ctx.fillRect(13 + w * 61, y0 + 16, 38, 44);
-      ctx.fillStyle = '#efefef';
+      rctx.fillStyle = '#444444';
+      rctx.fillRect(15 + w * 61, y0 + 18, 34, 40);
+      // Protruding concrete sill
+      ctx.fillStyle = '#f2f2f2';
       ctx.fillRect(11 + w * 61, y0 + 60, 42, 4);
+
+      // Warm lit interior windows (~62% lit, ground floor storefronts slightly brighter) for dusk/night/storm
+      const litRoll = hashSeed(f * 13.7 + w * 7.3 + 2.1);
+      if (litRoll > (f === 2 ? 0.22 : 0.38)) {
+        const g = ectx.createLinearGradient(0, y0 + 18, 0, y0 + 58);
+        const col = warmTones[(f * 4 + w) % warmTones.length];
+        g.addColorStop(0, col);
+        g.addColorStop(1, '#d99a4e');
+        ectx.fillStyle = g;
+        ectx.fillRect(16 + w * 61, y0 + 19, 32, 38);
+        // Dark window mullion crosshair so lit panes look genuinely architectural
+        ectx.fillStyle = '#181410';
+        ectx.fillRect(16 + w * 61 + 15, y0 + 19, 2, 38);
+        ectx.fillRect(16 + w * 61, y0 + 19 + 18, 32, 2);
+      }
     }
   }
-  return finalizeTexture(c, maxAniso, false);
+
+  const bump = finalizeTexture(c, maxAniso, false);
+  const normal = createNormalMapFromHeightCanvas(c, 2.2, maxAniso, 1, 1, false);
+  const roughness = finalizeTexture(r, maxAniso, false);
+  const emissive = finalizeTexture(e, maxAniso, true);
+  return [bump, normal, roughness, emissive];
 }
 
-function createCorrugatedZincRoof(maxAniso: number): [THREE.CanvasTexture, THREE.CanvasTexture] {
+function createCorrugatedZincRoof(
+  maxAniso: number,
+): [THREE.CanvasTexture, THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = makeCanvas(256, 256);
   const [b, bctx] = makeCanvas(256, 256);
 
-  ctx.fillStyle = '#dde2e6';
+  ctx.fillStyle = '#d4dadf';
   ctx.fillRect(0, 0, 256, 256);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, 256, 256);
 
   for (let x = 0; x < 256; x += 8) {
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.16)';
+    ctx.fillStyle = 'rgba(26, 36, 52, 0.18)';
     ctx.fillRect(x, 0, 3, 256);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
     ctx.fillRect(x + 3, 0, 2, 256);
 
-    bctx.fillStyle = '#404040';
+    bctx.fillStyle = '#383838';
     bctx.fillRect(x, 0, 4, 256);
-    bctx.fillStyle = '#d8d8d8';
+    bctx.fillStyle = '#dcdcdc';
     bctx.fillRect(x + 4, 0, 4, 256);
   }
-  ctx.fillStyle = 'rgba(100, 82, 68, 0.08)';
+  // Subtle tropical oxidation & rain weathering patches on zinc sheets
+  for (let i = 0; i < 65; i++) {
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(118, 78, 52, 0.12)' : 'rgba(54, 64, 74, 0.1)';
+    ctx.fillRect(
+      hashSeed(i * 6.7) * 256,
+      hashSeed(i * 11.3) * 256,
+      8 + hashSeed(i * 2.1) * 16,
+      14 + hashSeed(i * 4.9) * 32,
+    );
+  }
+  ctx.fillStyle = 'rgba(100, 82, 68, 0.14)';
   ctx.fillRect(0, 126, 256, 4);
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.38)';
   ctx.lineWidth = 8;
   ctx.strokeRect(4, 4, 248, 248);
 
-  return [finalizeTexture(c, maxAniso, true), finalizeTexture(b, maxAniso, false)];
+  return [
+    finalizeTexture(c, maxAniso, true),
+    finalizeTexture(b, maxAniso, false),
+    createNormalMapFromHeightCanvas(b, 2.8, maxAniso, 1, 1, true),
+  ];
 }
 
 function createTerracottaTileRoof(maxAniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#a44f35';
+  ctx.fillStyle = '#9c4a32';
   ctx.fillRect(0, 0, 256, 256);
 
   for (let row = 0; row < 16; row++) {
     const y = row * 16;
     for (let col = 0; col < 16; col++) {
       const x = col * 16 + (row % 2 === 0 ? 0 : 8);
-      const tone = 0.88 + hashSeed(row * 17 + col * 31) * 0.22;
-      ctx.fillStyle = `rgb(${Math.round(168 * tone)}, ${Math.round(80 * tone)}, ${Math.round(54 * tone)})`;
+      const tone = 0.84 + hashSeed(row * 17 + col * 31) * 0.28;
+      ctx.fillStyle = `rgb(${Math.round(162 * tone)}, ${Math.round(76 * tone)}, ${Math.round(52 * tone)})`;
       ctx.fillRect(x - 6, y, 14, 14);
-      ctx.fillStyle = 'rgba(40, 16, 10, 0.28)';
+      ctx.fillStyle = 'rgba(38, 16, 10, 0.34)';
       ctx.fillRect(x - 6, y + 13, 14, 3);
     }
   }
@@ -801,40 +937,106 @@ function createTerracottaTileRoof(maxAniso: number): THREE.CanvasTexture {
 
 function createAsphaltRoadTexture(maxAniso: number, style: 'avenida' | 'calle' | 'bridge'): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(256, 512);
-  ctx.fillStyle = style === 'calle' ? '#434b56' : '#383f49';
+  ctx.fillStyle = style === 'calle' ? '#3d444d' : '#313740';
   ctx.fillRect(0, 0, 256, 512);
 
-  for (let i = 0; i < 2400; i++) {
-    const shade = 44 + Math.floor(hashSeed(i * 11.7) * 32);
-    ctx.fillStyle = `rgb(${shade},${shade + 3},${shade + 7})`;
+  // Fine mineral asphalt aggregate grain (bright quartz flecks + dark bitumen pores)
+  for (let i = 0; i < 4200; i++) {
+    const shade = 36 + Math.floor(hashSeed(i * 11.7) * 44);
+    ctx.fillStyle = `rgb(${shade},${shade + 2},${shade + 5})`;
     ctx.fillRect(hashSeed(i * 2.3) * 256, hashSeed(i * 5.1) * 512, 2, 2);
   }
-  // Subtle tire track darkening in each lane
-  ctx.fillStyle = 'rgba(20, 24, 30, 0.22)';
-  ctx.fillRect(46, 0, 42, 512);
-  ctx.fillRect(168, 0, 42, 512);
+  // Subtle patched bitumen repair seams & fine thermal cracks
+  ctx.strokeStyle = 'rgba(16, 20, 24, 0.55)';
+  ctx.lineWidth = 1.6;
+  for (let k = 0; k < 5; k++) {
+    let cx = 28 + hashSeed(k * 13.7) * 200;
+    let cy = hashSeed(k * 7.3) * 460;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (hashSeed(k * 19 + s * 3.1) - 0.5) * 34;
+      cy += 14 + hashSeed(k * 11 + s * 5.7) * 22;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+  }
+  // Realistic darkened rubber/oil tire wear lanes & gutter dirt along edges
+  const tireGradL = ctx.createLinearGradient(34, 0, 98, 0);
+  tireGradL.addColorStop(0, 'rgba(15, 19, 24, 0)');
+  tireGradL.addColorStop(0.5, 'rgba(15, 19, 24, 0.30)');
+  tireGradL.addColorStop(1, 'rgba(15, 19, 24, 0)');
+  ctx.fillStyle = tireGradL;
+  ctx.fillRect(34, 0, 64, 512);
+
+  const tireGradR = ctx.createLinearGradient(158, 0, 222, 0);
+  tireGradR.addColorStop(0, 'rgba(15, 19, 24, 0)');
+  tireGradR.addColorStop(0.5, 'rgba(15, 19, 24, 0.30)');
+  tireGradR.addColorStop(1, 'rgba(15, 19, 24, 0)');
+  ctx.fillStyle = tireGradR;
+  ctx.fillRect(158, 0, 64, 512);
+
+  // Subtle shoulder sediment near curbs
+  ctx.fillStyle = 'rgba(72, 66, 54, 0.18)';
+  ctx.fillRect(0, 0, 14, 512);
+  ctx.fillRect(242, 0, 14, 512);
 
   if (style === 'avenida' || style === 'bridge') {
-    // Double yellow center divider
-    ctx.fillStyle = '#facc15';
+    // Slightly rain-weathered thermoplastic double yellow center divider
+    ctx.fillStyle = '#eab308';
     ctx.fillRect(121, 0, 5, 512);
     ctx.fillRect(130, 0, 5, 512);
-    // Crisp white edge lines
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(12, 0, 6, 512);
-    ctx.fillRect(238, 0, 6, 512);
+    ctx.fillStyle = '#d8dee6';
+    ctx.fillRect(13, 0, 5, 512);
+    ctx.fillRect(238, 0, 5, 512);
   } else {
-    // Neighborhood street: dashed white centerline + soft curb shadow edges
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = '#e5ebf1';
     for (let y = 18; y < 512; y += 96) {
-      ctx.fillRect(124, y, 8, 52);
+      ctx.fillRect(124, y, 7, 52);
     }
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
-    ctx.fillRect(10, 0, 5, 512);
-    ctx.fillRect(241, 0, 5, 512);
+    ctx.fillStyle = 'rgba(216, 224, 232, 0.58)';
+    ctx.fillRect(11, 0, 5, 512);
+    ctx.fillRect(240, 0, 5, 512);
+  }
+  // Subtle micro-wear speckles breaking up perfectly flat paint stripes
+  for (let w = 0; w < 220; w++) {
+    ctx.fillStyle = 'rgba(42, 48, 56, 0.35)';
+    ctx.fillRect(118 + hashSeed(w * 3.7) * 20, hashSeed(w * 8.9) * 512, 3, 3);
   }
 
   return finalizeTexture(c, maxAniso, true, 1, style === 'bridge' ? 2 : 1, true);
+}
+
+/**
+ * Generates paired asphalt PBR tangent-space normal map + roughness map (smoother worn tire
+ * tracks & organic standing-water puddle variations vs coarse asphalt aggregate shoulders).
+ */
+function createAsphaltPbrMaps(maxAniso: number): [THREE.CanvasTexture, THREE.CanvasTexture] {
+  const [hCanv, hCtx] = makeCanvas(256, 256);
+  const [rCanv, rCtx] = makeCanvas(256, 256);
+
+  hCtx.fillStyle = '#808080';
+  hCtx.fillRect(0, 0, 256, 256);
+  // Matte mineral aggregate asphalt default (~0.93 roughness when dry; wet reflections are driven dynamically by rain)
+  rCtx.fillStyle = '#ededed';
+  rCtx.fillRect(0, 0, 256, 256);
+
+  // Fine stone aggregate height bumps
+  for (let i = 0; i < 4500; i++) {
+    const x = hashSeed(i * 3.1 + 1.2) * 256;
+    const y = hashSeed(i * 7.7 + 4.3) * 256;
+    const v = 74 + Math.floor(hashSeed(i * 5.9) * 116);
+    hCtx.fillStyle = `rgb(${v},${v},${v})`;
+    hCtx.fillRect(x, y, 2, 2);
+  }
+  // Very subtle matte tire wear track variation (never shiny puddles in dry weather)
+  rCtx.fillStyle = 'rgba(205, 205, 205, 0.35)';
+  rCtx.fillRect(44, 0, 44, 256);
+  rCtx.fillRect(168, 0, 44, 256);
+
+  const normal = createNormalMapFromHeightCanvas(hCanv, 1.7, maxAniso, 1, 2, true);
+  const roughness = finalizeTexture(rCanv, maxAniso, false, 1, 2, true);
+  return [normal, roughness];
 }
 
 function createSidewalkTileTexture(maxAniso: number): THREE.CanvasTexture {
@@ -1499,31 +1701,31 @@ function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture 
     ctx.stroke();
   }
 
-  // Draw 95 overlapping individual pointed tropical leaflets from dark inner shadow to sunlit outer rim
+  // Draw 128 overlapping organic Chocó-Andino leaflets (deep mossy interior shadows -> sunlit olive-emerald tips)
   const leafColors = [
-    '#143318',
-    '#1b4620',
-    '#235a26',
-    '#2d6f2c',
-    '#398332',
-    '#4c9838',
-    '#66ab3e',
+    '#0e2412',
+    '#153419',
+    '#1d4420',
+    '#265526',
+    '#31652a',
+    '#3e752f',
+    '#528636',
   ];
 
-  for (let i = 0; i < 98; i++) {
-    const radial = Math.sqrt(hashSeed(i * 4.7 + 0.2)) * 96;
+  for (let i = 0; i < 128; i++) {
+    const radial = Math.sqrt(hashSeed(i * 4.7 + 0.2)) * 100;
     const angle = hashSeed(i * 9.3 + 1.4) * Math.PI * 2;
     const lx = 128 + Math.cos(angle) * radial;
     const ly = 128 + Math.sin(angle) * radial;
-    const leafLen = 18 + hashSeed(i * 6.1 + 2.7) * 20;
-    const leafWid = 7 + hashSeed(i * 8.9 + 3.1) * 7;
-    const rot = angle + (hashSeed(i * 11.3) - 0.5) * 1.1;
+    const leafLen = 15 + hashSeed(i * 6.1 + 2.7) * 19;
+    const leafWid = 6 + hashSeed(i * 8.9 + 3.1) * 6.5;
+    const rot = angle + (hashSeed(i * 11.3) - 0.5) * 1.25;
 
     // Brighter sunlit leaves toward top/outer edges, deeper shadow leaves toward core
-    const depthFrac = Math.min(1, Math.max(0, radial / 102 + (128 - ly) / 280 + 0.15));
+    const depthFrac = Math.min(1, Math.max(0, radial / 106 + (128 - ly) / 290 + 0.12));
     const colIdx = Math.min(
       leafColors.length - 1,
-      Math.max(0, Math.floor(depthFrac * (leafColors.length - 1) + hashSeed(i * 3.1) * 1.2)),
+      Math.max(0, Math.floor(depthFrac * (leafColors.length - 1) + hashSeed(i * 3.1) * 1.1)),
     );
 
     ctx.save();
@@ -1537,9 +1739,13 @@ function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture 
     ctx.closePath();
     ctx.fill();
 
-    // Crisp sunlit leaf midrib vein for micro-detail
-    ctx.strokeStyle = 'rgba(180, 224, 128, 0.22)';
-    ctx.lineWidth = 1.1;
+    // Subtle shadowed leaf underside rim + organic midrib vein
+    ctx.strokeStyle = 'rgba(10, 24, 12, 0.26)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(176, 212, 124, 0.20)';
+    ctx.lineWidth = 1.0;
     ctx.beginPath();
     ctx.moveTo(-leafLen * 0.35, 0);
     ctx.lineTo(leafLen * 0.42, 0);
@@ -1555,34 +1761,36 @@ function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture 
 }
 
 /**
- * Deeply fissured humid tropical hardwood bark + matching linear bump map.
+ * Deeply fissured humid tropical hardwood bark + matching linear bump & Sobel normal maps.
  */
-function createTreeBarkTextures(maxAniso: number): [THREE.CanvasTexture, THREE.CanvasTexture] {
+function createTreeBarkTextures(
+  maxAniso: number,
+): [THREE.CanvasTexture, THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = makeCanvas(256, 256);
   const [b, bctx] = makeCanvas(256, 256);
 
-  ctx.fillStyle = '#4c382a';
+  ctx.fillStyle = '#473427';
   ctx.fillRect(0, 0, 256, 256);
   bctx.fillStyle = '#808080';
   bctx.fillRect(0, 0, 256, 256);
 
   // Vertical bark ridges, dark fissures & tropical lichen/moss flecks
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 280; i++) {
     const x = hashSeed(i * 5.3) * 256;
     const y = hashSeed(i * 9.7) * 256;
     const w = 2 + hashSeed(i * 3.1) * 7;
     const h = 24 + hashSeed(i * 7.9) * 84;
     const isDark = i % 2 === 0;
-    ctx.fillStyle = isDark ? 'rgba(28, 18, 12, 0.55)' : 'rgba(116, 94, 72, 0.35)';
+    ctx.fillStyle = isDark ? 'rgba(24, 16, 10, 0.58)' : 'rgba(112, 90, 68, 0.36)';
     ctx.fillRect(x, y, w, h);
 
-    bctx.fillStyle = isDark ? '#303030' : '#d2d2d2';
+    bctx.fillStyle = isDark ? '#282828' : '#d8d8d8';
     bctx.fillRect(x, y, w, h);
   }
-  for (let m = 0; m < 65; m++) {
+  for (let m = 0; m < 70; m++) {
     const mx = hashSeed(m * 13.7 + 2) * 256;
     const my = hashSeed(m * 19.1 + 4) * 256;
-    ctx.fillStyle = 'rgba(66, 98, 48, 0.34)';
+    ctx.fillStyle = 'rgba(56, 86, 40, 0.36)';
     ctx.beginPath();
     ctx.ellipse(mx, my, 4 + hashSeed(m * 4.3) * 7, 3 + hashSeed(m * 6.7) * 5, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -1591,70 +1799,103 @@ function createTreeBarkTextures(maxAniso: number): [THREE.CanvasTexture, THREE.C
   return [
     finalizeTexture(c, maxAniso, true, 1, 2, true),
     finalizeTexture(b, maxAniso, false, 1, 2, true),
+    createNormalMapFromHeightCanvas(b, 3.0, maxAniso, 1, 2, true),
   ];
 }
 
 /**
- * Weathered tropical poured concrete texture (bridges, retaining walls, municipal plinths).
+ * Weathered tropical poured concrete texture + paired Sobel normal map.
  */
-function createWeatheredConcreteTexture(maxAniso: number): THREE.CanvasTexture {
+function createWeatheredConcreteTexture(
+  maxAniso: number,
+): [THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#c8cdd3';
+  const [h, hctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#c4c9cf';
   ctx.fillRect(0, 0, 256, 256);
+  hctx.fillStyle = '#808080';
+  hctx.fillRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 1100; i++) {
-    const shade = 158 + Math.floor(hashSeed(i * 4.7) * 62);
-    ctx.fillStyle = `rgba(${shade}, ${shade + 1}, ${shade + 3}, 0.32)`;
-    ctx.fillRect(hashSeed(i * 2.9) * 256, hashSeed(i * 6.3) * 256, 3 + hashSeed(i) * 5, 3 + hashSeed(i * 8.1) * 5);
+  for (let i = 0; i < 1400; i++) {
+    const shade = 152 + Math.floor(hashSeed(i * 4.7) * 66);
+    const gx = hashSeed(i * 2.9) * 256;
+    const gy = hashSeed(i * 6.3) * 256;
+    const gw = 3 + hashSeed(i) * 5;
+    const gh = 3 + hashSeed(i * 8.1) * 5;
+    ctx.fillStyle = `rgba(${shade}, ${shade + 1}, ${shade + 2}, 0.34)`;
+    ctx.fillRect(gx, gy, gw, gh);
+    const hv = 96 + Math.floor(hashSeed(i * 4.7) * 72);
+    hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    hctx.fillRect(gx, gy, gw, gh);
   }
   // Subtle humid rain-runoff streaks & formwork seams
-  for (let s = 0; s < 24; s++) {
+  for (let s = 0; s < 26; s++) {
     const sx = hashSeed(s * 17.3) * 256;
-    const g = ctx.createLinearGradient(sx, 0, sx, 160);
-    g.addColorStop(0, 'rgba(64, 72, 78, 0.22)');
-    g.addColorStop(1, 'rgba(64, 72, 78, 0)');
+    const g = ctx.createLinearGradient(sx, 0, sx, 165);
+    g.addColorStop(0, 'rgba(58, 66, 70, 0.24)');
+    g.addColorStop(1, 'rgba(58, 66, 70, 0)');
     ctx.fillStyle = g;
-    ctx.fillRect(sx, 0, 4 + hashSeed(s * 3.7) * 6, 160);
+    ctx.fillRect(sx, 0, 4 + hashSeed(s * 3.7) * 6, 165);
   }
-  ctx.strokeStyle = 'rgba(82, 90, 98, 0.22)';
+  ctx.strokeStyle = 'rgba(72, 80, 88, 0.26)';
   ctx.lineWidth = 2;
   ctx.strokeRect(1, 1, 254, 126);
   ctx.strokeRect(1, 128, 254, 126);
+  hctx.strokeStyle = '#3c3c3c';
+  hctx.lineWidth = 2;
+  hctx.strokeRect(1, 1, 254, 126);
+  hctx.strokeRect(1, 128, 254, 126);
 
-  return finalizeTexture(c, maxAniso, true, 2, 2, true);
+  return [
+    finalizeTexture(c, maxAniso, true, 2, 2, true),
+    createNormalMapFromHeightCanvas(h, 2.0, maxAniso, 2, 2, true),
+  ];
 }
 
 /**
- * Wet dark Andean volcanic basalt & mossy river-stone texture for Río Pove boulders & gabions.
+ * Wet dark Andean volcanic basalt & mossy river-stone texture + Sobel normal map.
  */
-function createRiverbedStoneTexture(maxAniso: number): THREE.CanvasTexture {
+function createRiverbedStoneTexture(maxAniso: number): [THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#3f3d39';
+  const [h, hctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#373632';
   ctx.fillRect(0, 0, 256, 256);
+  hctx.fillStyle = '#404040';
+  hctx.fillRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < 150; i++) {
     const x = hashSeed(i * 3.7 + 1) * 256;
     const y = hashSeed(i * 8.1 + 2) * 256;
     const rx = 8 + hashSeed(i * 5.3) * 18;
     const ry = 6 + hashSeed(i * 6.9) * 14;
-    const shade = 58 + Math.floor(hashSeed(i * 11.7) * 64);
+    const rot = hashSeed(i * 2.1) * Math.PI;
+    const shade = 52 + Math.floor(hashSeed(i * 11.7) * 62);
     ctx.fillStyle = `rgb(${shade + 6}, ${shade + 2}, ${shade - 4})`;
     ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, hashSeed(i * 2.1) * Math.PI, 0, Math.PI * 2);
+    ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(20, 22, 18, 0.5)';
+    ctx.strokeStyle = 'rgba(18, 20, 16, 0.55)';
     ctx.lineWidth = 2;
     ctx.stroke();
+
+    const hv = 135 + Math.floor(hashSeed(i * 9.3) * 95);
+    hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    hctx.beginPath();
+    hctx.ellipse(x, y, rx * 0.9, ry * 0.9, rot, 0, Math.PI * 2);
+    hctx.fill();
   }
   // Damp green riverbank moss patches
-  for (let m = 0; m < 45; m++) {
-    ctx.fillStyle = 'rgba(54, 88, 38, 0.34)';
+  for (let m = 0; m < 52; m++) {
+    ctx.fillStyle = 'rgba(48, 82, 34, 0.38)';
     ctx.beginPath();
     ctx.arc(hashSeed(m * 14.3) * 256, hashSeed(m * 19.7) * 256, 5 + hashSeed(m * 5.1) * 10, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  return finalizeTexture(c, maxAniso, true, 2, 2, true);
+  return [
+    finalizeTexture(c, maxAniso, true, 2, 2, true),
+    createNormalMapFromHeightCanvas(h, 2.8, maxAniso, 2, 2, true),
+  ];
 }
 
 function createFallbackGroundTexture(): THREE.CanvasTexture {
@@ -2038,6 +2279,144 @@ function createCurbYellowBlackTexture(maxAniso: number): THREE.CanvasTexture {
   return finalizeTexture(c, maxAniso, true, 4, 1, true);
 }
 
+/**
+ * Seamless 512x512 multi-scale turbulent river ripple heightfield -> Sobel tangent-space normal map.
+ * Tileable via periodic trigonometric harmonics + wrapped soft wavelets so scrolling river water
+ * has authentic crisp ripples, capillary wavelets, and directional current structure with zero seams.
+ */
+function createWaterNormalTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const [hCanv, hCtx] = makeCanvas(size, size);
+  const img = hCtx.createImageData(size, size);
+  const dst = img.data;
+  const TAU = Math.PI * 2;
+
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * TAU;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * TAU;
+      // Elongated along U (downstream flow) with cross-stream ripples & choppy eddies
+      const w1 = Math.sin(u * 2 + v * 3 + 0.4) * 0.24;
+      const w2 = Math.cos(u * 3 - v * 5 + 1.2) * 0.2;
+      const w3 = Math.sin(u * 5 + v * 7 + Math.sin(v * 3) * 0.9) * 0.16;
+      const w4 = Math.cos(u * 8 - v * 11 + Math.cos(u * 4) * 0.7) * 0.12;
+      const w5 = Math.sin(u * 13 + v * 17 + 2.1) * 0.09;
+      const w6 = Math.cos(u * 19 - v * 23 + 0.8) * 0.06;
+      const h = Math.max(0, Math.min(1, 0.5 + w1 + w2 + w3 + w4 + w5 + w6));
+      const byte = Math.round(h * 255);
+      const idx = (y * size + x) * 4;
+      dst[idx] = byte;
+      dst[idx + 1] = byte;
+      dst[idx + 2] = byte;
+      dst[idx + 3] = 255;
+    }
+  }
+  hCtx.putImageData(img, 0, 0);
+  return createNormalMapFromHeightCanvas(hCanv, 3.2, maxAniso, 1, 1, true);
+}
+
+/**
+ * Seamless 256x256 organic river flow streaks, lacy whitewater rapids & turbulent sediment foam map.
+ */
+function createWaterFoamTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const [c, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+
+  // Tileable directional current filaments & turbulent foam wisps (wrapped across 256x256 edges)
+  for (let i = 0; i < 160; i++) {
+    const x = hashSeed(i * 4.7 + 0.3) * size;
+    const y = hashSeed(i * 9.1 + 1.7) * size;
+    const len = 18 + hashSeed(i * 3.3) * 58;
+    const thick = 1.5 + hashSeed(i * 7.9) * 5.5;
+    const alpha = 0.09 + hashSeed(i * 11.3) * 0.26;
+    const curve = (hashSeed(i * 5.1) - 0.5) * 16;
+
+    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = thick;
+    ctx.lineCap = 'round';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        ctx.beginPath();
+        ctx.moveTo(x + ox, y + oy);
+        ctx.quadraticCurveTo(x + ox + len * 0.5, y + oy + curve, x + ox + len, y + oy);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Fine aerated cellular foam flecks
+  for (let i = 0; i < 380; i++) {
+    const x = hashSeed(i * 13.7 + 2.3) * size;
+    const y = hashSeed(i * 19.3 + 4.1) * size;
+    const rad = 1.2 + hashSeed(i * 6.7) * 3.4;
+    const alpha = 0.12 + hashSeed(i * 8.9) * 0.32;
+    ctx.fillStyle = `rgba(245, 250, 255, ${alpha.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return finalizeTexture(c, maxAniso, false, 1, 1, true);
+}
+
+/**
+ * Seamless 512x512 lush Chocó-Andino multi-blade tropical grass, moss & clover meadow texture
+ * blended over green satellite orthophoto zones so parks and riverbanks show real grass grain
+ * instead of blurry GPS map pixels.
+ */
+function createGrassTurfTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const [c, ctx] = makeCanvas(size, size);
+
+  // Rich damp tropical soil-and-meadow base
+  ctx.fillStyle = '#365429';
+  ctx.fillRect(0, 0, size, size);
+
+  // Soft organic lawn patches (clover, sunlit meadow, shaded damp grass)
+  for (let i = 0; i < 65; i++) {
+    const x = hashSeed(i * 6.1 + 0.7) * size;
+    const y = hashSeed(i * 11.3 + 1.9) * size;
+    const rad = 28 + hashSeed(i * 3.9) * 66;
+    const pick = i % 3;
+    const col =
+      pick === 0
+        ? 'rgba(72, 108, 46, 0.34)'
+        : pick === 1
+          ? 'rgba(42, 68, 30, 0.36)'
+          : 'rgba(92, 124, 54, 0.24)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const g = ctx.createRadialGradient(x + ox, y + oy, 4, x + ox, y + oy, rad);
+        g.addColorStop(0, col);
+        g.addColorStop(1, 'rgba(54, 84, 41, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x + ox, y + oy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Thousands of crisp individual tropical grass blades with natural highlights & dark root shadows
+  const bladeTones = ['#2c4a20', '#3d6329', '#4f7a32', '#648e3c', '#769f47', '#355726'];
+  for (let i = 0; i < 6200; i++) {
+    const x = hashSeed(i * 4.3 + 0.5) * size;
+    const y = hashSeed(i * 8.7 + 2.1) * size;
+    const len = 5 + hashSeed(i * 2.9) * 11;
+    const ang = -Math.PI * 0.5 + (hashSeed(i * 12.1) - 0.5) * 1.4;
+    ctx.strokeStyle = bladeTones[i % bladeTones.length];
+    ctx.lineWidth = 0.9 + hashSeed(i * 5.3) * 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  return finalizeTexture(c, maxAniso, true, 1, 1, true);
+}
+
 export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextureBundle {
   const facadeCommercial = createCommercialFacade(maxAnisotropy);
   const facadeResidential = createResidentialFacade(maxAnisotropy);
@@ -2053,12 +2432,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const flagEcuador = createFlagTexture('ecuador', maxAnisotropy);
   const flagSantoDomingo = createFlagTexture('santodomingo', maxAnisotropy);
   const flagProvincia = createFlagTexture('provincia', maxAnisotropy);
-  const facadeBump = createFacadeBumpMap(maxAnisotropy);
-  const [roofZinc, roofBump] = createCorrugatedZincRoof(maxAnisotropy);
+  const [facadeBump, facadeNormal, facadeRoughness, facadeEmissive] = createFacadePbrMaps(maxAnisotropy);
+  const [roofZinc, roofBump, roofNormal] = createCorrugatedZincRoof(maxAnisotropy);
   const roofTerracotta = createTerracottaTileRoof(maxAnisotropy);
   const bridgeAsphalt = createAsphaltRoadTexture(maxAnisotropy, 'bridge');
   const streetAsphaltAvenida = createAsphaltRoadTexture(maxAnisotropy, 'avenida');
   const streetAsphaltCalle = createAsphaltRoadTexture(maxAnisotropy, 'calle');
+  const [asphaltNormal, asphaltRoughness] = createAsphaltPbrMaps(maxAnisotropy);
   const sidewalkTile = createSidewalkTileTexture(maxAnisotropy);
   const zebraCrosswalk = createZebraCrosswalkTexture(maxAnisotropy);
   const plazaPaver = createPlazaPaverTexture(maxAnisotropy);
@@ -2067,9 +2447,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const busEjecutransFront = createBusEjecutransFrontTexture(maxAnisotropy);
   const busEjecutransRoof = createBusEjecutransRoofTexture(maxAnisotropy);
   const foliageCanopyAlpha = createFoliageCanopyAlphaTexture(maxAnisotropy);
-  const [treeBark, treeBarkBump] = createTreeBarkTextures(maxAnisotropy);
-  const concreteWeathered = createWeatheredConcreteTexture(maxAnisotropy);
-  const riverbedStone = createRiverbedStoneTexture(maxAnisotropy);
+  const [treeBark, treeBarkBump, barkNormal] = createTreeBarkTextures(maxAnisotropy);
+  const [concreteWeathered, concreteNormal] = createWeatheredConcreteTexture(maxAnisotropy);
+  const [riverbedStone, riverbedNormal] = createRiverbedStoneTexture(maxAnisotropy);
+  const waterNormal = createWaterNormalTexture(maxAnisotropy);
+  const waterFoam = createWaterFoamTexture(maxAnisotropy);
+  const grassTurf = createGrassTurfTexture(maxAnisotropy);
+  const contactShadowSoft = createSoftContactShadowTexture();
   const sunGlow = createSunGlowTexture();
   const cloudPuffSoft = createCloudPuffSoftTexture();
   const valleyGround = createValleyGroundTexture(maxAnisotropy);
@@ -2100,12 +2484,18 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     flagSantoDomingo,
     flagProvincia,
     facadeBump,
+    facadeNormal,
+    facadeRoughness,
+    facadeEmissive,
     roofZinc,
     roofTerracotta,
     roofBump,
+    roofNormal,
     bridgeAsphalt,
     streetAsphaltAvenida,
     streetAsphaltCalle,
+    asphaltNormal,
+    asphaltRoughness,
     sidewalkTile,
     zebraCrosswalk,
     plazaPaver,
@@ -2116,8 +2506,15 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     foliageCanopyAlpha,
     treeBark,
     treeBarkBump,
+    barkNormal,
     concreteWeathered,
+    concreteNormal,
     riverbedStone,
+    riverbedNormal,
+    waterNormal,
+    waterFoam,
+    grassTurf,
+    contactShadowSoft,
     sunGlow,
     cloudPuffSoft,
     valleyGround,
@@ -2149,12 +2546,18 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     flagSantoDomingo,
     flagProvincia,
     facadeBump,
+    facadeNormal,
+    facadeRoughness,
+    facadeEmissive,
     roofZinc,
     roofTerracotta,
     roofBump,
+    roofNormal,
     bridgeAsphalt,
     streetAsphaltAvenida,
     streetAsphaltCalle,
+    asphaltNormal,
+    asphaltRoughness,
     sidewalkTile,
     zebraCrosswalk,
     plazaPaver,
@@ -2165,8 +2568,15 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     foliageCanopyAlpha,
     treeBark,
     treeBarkBump,
+    barkNormal,
     concreteWeathered,
+    concreteNormal,
     riverbedStone,
+    riverbedNormal,
+    waterNormal,
+    waterFoam,
+    grassTurf,
+    contactShadowSoft,
     sunGlow,
     cloudPuffSoft,
     valleyGround,

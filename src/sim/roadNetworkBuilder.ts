@@ -319,6 +319,7 @@ const CROSSWALK_NODES: Array<{ lat: number; lon: number; yawRad: number; width: 
 export interface RoadNetworkBuildResult {
   group: THREE.Group;
   setRainWetness: (rainIntensity: number) => void;
+  setDarkness: (darkness: number) => void;
   dispose: () => void;
 }
 
@@ -359,8 +360,11 @@ export function buildDetailedRoadNetworkGroup(opts: {
   const sidewalkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.sidewalkTile,
-    roughness: 0.88,
-    metalness: 0.03,
+    normalMap: textures.concreteNormal,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughness: 0.95,
+    metalness: 0.0,
+    envMapIntensity: 0.16,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -369,8 +373,12 @@ export function buildDetailedRoadNetworkGroup(opts: {
   const avenidaMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.streetAsphaltAvenida,
-    roughness: 0.84,
-    metalness: 0.06,
+    normalMap: textures.asphaltNormal,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: textures.asphaltRoughness,
+    roughness: 0.95,
+    metalness: 0.01,
+    envMapIntensity: 0.24,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
@@ -379,17 +387,25 @@ export function buildDetailedRoadNetworkGroup(opts: {
   const calleMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.streetAsphaltCalle,
-    roughness: 0.86,
-    metalness: 0.05,
+    normalMap: textures.asphaltNormal,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    roughnessMap: textures.asphaltRoughness,
+    roughness: 0.96,
+    metalness: 0.01,
+    envMapIntensity: 0.22,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
   const intersectionMat = new THREE.MeshStandardMaterial({
-    color: 0x3b424c,
-    roughness: 0.86,
-    metalness: 0.05,
+    color: 0x343a43,
+    normalMap: textures.asphaltNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: textures.asphaltRoughness,
+    roughness: 0.95,
+    metalness: 0.01,
+    envMapIntensity: 0.24,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -3,
@@ -399,7 +415,9 @@ export function buildDetailedRoadNetworkGroup(opts: {
     color: 0xffffff,
     map: textures.zebraCrosswalk,
     transparent: true,
-    roughness: 0.72,
+    roughness: 0.9,
+    metalness: 0.0,
+    envMapIntensity: 0.16,
     side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -4,
@@ -611,24 +629,58 @@ export function buildDetailedRoadNetworkGroup(opts: {
     }
   }
 
-  // 5. Instanced Roadside Municipal Streetlamps (sleek metallic poles + overhanging luminaire)
+  // 5. Instanced Roadside Municipal Streetlamps (sleek metallic poles + dynamic night/storm warm LED glow)
+  let lampBulbMat: THREE.MeshStandardMaterial | null = null;
+  let lampHaloMat: THREE.SpriteMaterial | null = null;
+  let lampGroundPoolMat: THREE.MeshBasicMaterial | null = null;
+  let lampGroundPoolsMesh: THREE.InstancedMesh | null = null;
+  const lampHaloSprites: THREE.Sprite[] = [];
+
   if (lampAnchors.length > 0) {
     const poleGeo = new THREE.CylinderGeometry(0.013, 0.018, 0.52, 6);
     const armGeo = new THREE.BoxGeometry(0.016, 0.016, 0.15);
-    const bulbGeo = new THREE.BoxGeometry(0.04, 0.016, 0.065);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.6 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xfffbeb,
-      emissive: 0xfef3c7,
-      emissiveIntensity: 0.45,
-      roughness: 0.25,
+    const bulbGeo = new THREE.BoxGeometry(0.045, 0.018, 0.072);
+    const poolGeo = new THREE.PlaneGeometry(1.15, 1.15);
+    poolGeo.rotateX(-Math.PI / 2);
+
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.62,
+      metalness: 0.45,
+      envMapIntensity: 0.45,
     });
-    geometries.push(poleGeo, armGeo, bulbGeo);
-    materials.push(poleMat, bulbMat);
+    lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfffbeb,
+      emissive: 0xffd27d,
+      emissiveIntensity: 0.35,
+      roughness: 0.3,
+    });
+    lampHaloMat = new THREE.SpriteMaterial({
+      map: textures.sunGlow,
+      color: 0xffd082,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    lampGroundPoolMat = new THREE.MeshBasicMaterial({
+      map: textures.sunGlow,
+      color: 0xffc46b,
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+    geometries.push(poleGeo, armGeo, bulbGeo, poolGeo);
+    materials.push(poleMat, lampBulbMat, lampHaloMat, lampGroundPoolMat);
 
     const polesMesh = new THREE.InstancedMesh(poleGeo, poleMat, lampAnchors.length);
     const armsMesh = new THREE.InstancedMesh(armGeo, poleMat, lampAnchors.length);
-    const bulbsMesh = new THREE.InstancedMesh(bulbGeo, bulbMat, lampAnchors.length);
+    const bulbsMesh = new THREE.InstancedMesh(bulbGeo, lampBulbMat, lampAnchors.length);
+    lampGroundPoolsMesh = new THREE.InstancedMesh(poolGeo, lampGroundPoolMat, lampAnchors.length);
     const dummy = new THREE.Object3D();
 
     for (let i = 0; i < lampAnchors.length; i++) {
@@ -643,31 +695,73 @@ export function buildDetailedRoadNetworkGroup(opts: {
       dummy.updateMatrix();
       armsMesh.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(a.x + Math.sin(a.yaw) * 0.13, a.y + 0.50, a.z + Math.cos(a.yaw) * 0.13);
+      const bx = a.x + Math.sin(a.yaw) * 0.13;
+      const by = a.y + 0.5;
+      const bz = a.z + Math.cos(a.yaw) * 0.13;
+      dummy.position.set(bx, by, bz);
       dummy.updateMatrix();
       bulbsMesh.setMatrixAt(i, dummy.matrix);
+
+      // Warm additive light pool projected onto the asphalt below each streetlamp at dusk/night/storm
+      dummy.position.set(bx, a.y + 0.055, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      lampGroundPoolsMesh.setMatrixAt(i, dummy.matrix);
+
+      const halo = new THREE.Sprite(lampHaloMat);
+      halo.position.set(bx, by - 0.01, bz);
+      halo.scale.set(0.42, 0.42, 1);
+      halo.visible = false;
+      lampHaloSprites.push(halo);
+      group.add(halo);
     }
 
     polesMesh.instanceMatrix.needsUpdate = true;
     armsMesh.instanceMatrix.needsUpdate = true;
     bulbsMesh.instanceMatrix.needsUpdate = true;
-    group.add(polesMesh, armsMesh, bulbsMesh);
+    lampGroundPoolsMesh.instanceMatrix.needsUpdate = true;
+    lampGroundPoolsMesh.visible = false;
+    group.add(polesMesh, armsMesh, bulbsMesh, lampGroundPoolsMesh);
   }
 
   return {
     group,
     setRainWetness: (rainIntensity: number) => {
       const w = Math.max(0, Math.min(1, rainIntensity));
-      // Glossy darker wet asphalt reflections when raining
-      avenidaMat.roughness = 0.84 - w * 0.62;
-      avenidaMat.metalness = 0.06 + w * 0.22;
-      calleMat.roughness = 0.86 - w * 0.6;
-      calleMat.metalness = 0.05 + w * 0.2;
-      intersectionMat.roughness = 0.86 - w * 0.62;
-      sidewalkMat.roughness = 0.88 - w * 0.48;
-      const tint = 1 - w * 0.22;
+      // Matte dry asphalt -> smoothly darkening wet asphalt with realistic damp reflections when raining
+      avenidaMat.roughness = 0.95 - w * 0.56;
+      avenidaMat.metalness = 0.01 + w * 0.14;
+      avenidaMat.envMapIntensity = 0.24 + w * 0.66;
+      avenidaMat.normalScale.setScalar(0.65 - w * 0.32);
+      calleMat.roughness = 0.96 - w * 0.54;
+      calleMat.metalness = 0.01 + w * 0.12;
+      calleMat.envMapIntensity = 0.22 + w * 0.58;
+      calleMat.normalScale.setScalar(0.6 - w * 0.28);
+      intersectionMat.roughness = 0.95 - w * 0.56;
+      intersectionMat.metalness = 0.01 + w * 0.13;
+      intersectionMat.envMapIntensity = 0.24 + w * 0.62;
+      sidewalkMat.roughness = 0.95 - w * 0.36;
+      sidewalkMat.envMapIntensity = 0.16 + w * 0.34;
+      const tint = 1 - w * 0.24;
       avenidaMat.color.setRGB(tint, tint, tint * 1.03);
       calleMat.color.setRGB(tint, tint, tint * 1.03);
+    },
+    setDarkness: (darkness: number) => {
+      const d = Math.max(0, Math.min(1, darkness));
+      const lampOn = Math.max(0, (d - 0.18) / 0.82);
+      if (lampBulbMat) {
+        lampBulbMat.emissiveIntensity = 0.25 + lampOn * 3.8;
+      }
+      if (lampHaloMat) {
+        lampHaloMat.opacity = lampOn * 0.55;
+      }
+      for (let i = 0; i < lampHaloSprites.length; i++) {
+        lampHaloSprites[i].visible = lampOn > 0.04;
+      }
+      if (lampGroundPoolMat && lampGroundPoolsMesh) {
+        lampGroundPoolMat.opacity = lampOn * 0.34;
+        lampGroundPoolsMesh.visible = lampOn > 0.04;
+      }
     },
     dispose: () => {
       for (const g of geometries) g.dispose();

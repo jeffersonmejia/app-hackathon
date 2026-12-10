@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Cloud,
   CloudLightning,
   CloudRain,
   Compass,
@@ -17,6 +18,7 @@ import {
   Landmark,
   MapPin,
   Menu,
+  Moon,
   Navigation,
   Play,
   RotateCcw,
@@ -28,8 +30,9 @@ import {
   Volume2,
   VolumeX,
   Waves,
+  Wind,
 } from 'lucide-react';
-import { WeatherDayForecast } from '../data/santoDomingoData';
+import { LiveCurrentWeather, WeatherDayForecast } from '../data/santoDomingoData';
 import {
   HydrologySummary,
   SCENARIO_PRESETS,
@@ -56,6 +59,8 @@ interface FloatingSimHudProps {
   hydrology: HydrologySummary;
   flood: FloodSimulationResult;
   weatherDays: (WeatherDayForecast & { inamhi: HydrologySummary['inamhi'] })[];
+  liveWeather?: LiveCurrentWeather | null;
+  useLiveWeatherAtmo?: boolean;
   selectedWeatherDayIdx: number | null;
   isDefaultPoint: boolean;
   selectedPoint: { row: number; col: number; label: string };
@@ -85,6 +90,8 @@ export function FloatingSimHud({
   hydrology,
   flood,
   weatherDays,
+  liveWeather = null,
+  useLiveWeatherAtmo = false,
   selectedWeatherDayIdx,
   isDefaultPoint,
   selectedPoint,
@@ -141,7 +148,7 @@ export function FloatingSimHud({
       {/* Minimal Top Floating Bar (zero backdrop-blur over WebGL, maximized 3D view) */}
       <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2">
         {/* Compact single-row location & live river status pill */}
-        <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 bg-white/95 border border-slate-200 rounded-xl shadow-sm">
+        <div className="pointer-events-auto flex items-center gap-2 px-2.5 py-1.5 bg-white/95 border border-slate-200 rounded-xl shadow-sm">
           <div className="flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white shrink-0">
             <Waves className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
           </div>
@@ -151,15 +158,37 @@ export function FloatingSimHud({
             <span className="text-blue-700">Río Pove</span>
           </h1>
           <span className="hidden sm:block h-3.5 w-px bg-slate-200" aria-hidden="true" />
-          <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono-tabular text-slate-700 whitespace-nowrap">
-            <span className="inline-flex items-center gap-1 font-sans font-semibold text-slate-800">
+          <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-mono-tabular text-slate-700 whitespace-nowrap">
+            <span
+              className="inline-flex items-center gap-1 font-sans font-semibold text-slate-800"
+              title={
+                useLiveWeatherAtmo && liveWeather
+                  ? `${liveWeather.weatherLabel} · Viento ${Math.round(liveWeather.windSpeedKmh)} km/h`
+                  : undefined
+              }
+            >
               {isRaining ? (
                 <CloudRain className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
+              ) : useLiveWeatherAtmo && liveWeather && !liveWeather.isDay ? (
+                <Moon className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+              ) : useLiveWeatherAtmo && liveWeather && liveWeather.cloudCoverPct >= 60 ? (
+                <Cloud className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
               ) : (
                 <Sun className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
               )}
-              {displayRainMm} mm
+              {useLiveWeatherAtmo && liveWeather
+                ? `${Math.round(liveWeather.temperatureC)}°C · ${displayRainMm} mm`
+                : `${displayRainMm} mm`}
             </span>
+            {useLiveWeatherAtmo && liveWeather && (
+              <span
+                className="hidden 2xl:inline-flex items-center gap-1 text-slate-600 font-medium"
+                title={liveWeather.weatherLabel}
+              >
+                <Wind className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                {Math.round(liveWeather.windSpeedKmh)} km/h
+              </span>
+            )}
             <span className="inline-flex items-center gap-1 text-blue-700 font-semibold">
               <Droplets className="w-3 h-3" aria-hidden="true" />
               +{hydrology.riverRiseM.toFixed(2)} m
