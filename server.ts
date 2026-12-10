@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './apiApp.ts';
@@ -19,7 +20,7 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.use((_req: Request, res: Response) => {
+    app.use((_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
