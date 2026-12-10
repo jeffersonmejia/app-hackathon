@@ -43,7 +43,7 @@ import { FloodSimulationResult } from '../sim/hydrology';
 import { EvacuationRouteResult } from '../sim/routing';
 import { CameraPresetId } from './TerrainViewport3D';
 
-export type ActiveModalId = 'clima' | 'plan' | 'info' | null;
+export type ActiveModalId = 'clima' | 'plan' | 'info' | 'prevencion' | null;
 
 const CAMERA_OPTIONS: { id: CameraPresetId; label: string; Icon: typeof Eye }[] = [
   { id: 'panoramica', label: 'Panorámica', Icon: Eye },
@@ -191,7 +191,7 @@ export function FloatingSimHud({
             )}
             <span className="inline-flex items-center gap-1 text-blue-700 font-semibold">
               <Droplets className="w-3 h-3" aria-hidden="true" />
-              +{hydrology.riverRiseM.toFixed(2)} m
+              Tirante aprox. {hydrology.riverRiseM.toFixed(2)} m
             </span>
           </div>
         </div>
@@ -381,6 +381,19 @@ export function FloatingSimHud({
                 type="button"
                 role="menuitem"
                 onClick={() => {
+                  onOpenModal('prevencion');
+                  setOpenMenu(null);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Centro de prevención</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
                   onOpenModal('info');
                   setOpenMenu(null);
                 }}
@@ -412,7 +425,7 @@ export function FloatingSimHud({
               <span>Controles</span>
               <span className="inline-flex items-center gap-1 text-blue-700 font-mono-tabular">
                 <Waves className="w-3 h-3" aria-hidden="true" />
-                +{hydrology.riverRiseM.toFixed(2)} m ({flood.floodedPercent.toFixed(1)}%)
+                {hydrology.riverRiseM.toFixed(2)} m · {flood.floodedPercent.toFixed(1)}% visual
               </span>
             </>
           )}
@@ -537,8 +550,8 @@ export function FloatingSimHud({
                     <ShieldCheck className="w-3 h-3" aria-hidden="true" />
                   )}
                   {route.isStartFlooded
-                    ? `Inundado ${route.startDepthM.toFixed(2)} m`
-                    : 'Zona seca'}
+                    ? `Agua modelada ${route.startDepthM.toFixed(2)} m`
+                    : 'Sin agua modelada'}
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-slate-600 truncate">
                   <Route className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />

@@ -16,9 +16,11 @@ import {
 } from './sim/inamhi';
 import {
   buildSantoDomingoTerrain,
+  estimateHydraulicGeometry,
   getScenarioFloodResult,
   gridToLatLon,
   latLonToGrid,
+  runBathtubFloodFill,
 } from './sim/hydrology';
 import { findSafeEvacuationRoute } from './sim/routing';
 import { ZaracayAmbientAudio } from './sim/ambientAudio';
@@ -27,16 +29,32 @@ import { AUTO_TOUR_STOPS } from './sim/cameraTour';
 import { CameraPresetId, TerrainViewport3D } from './components/TerrainViewport3D';
 import { ActiveModalId, FloatingSimHud } from './components/FloatingSimHud';
 import { EvacuationPlanData, SimModals } from './components/SimModals';
+import { HomeScreen } from './components/HomeScreen';
+import { WeatherMonitor } from './components/WeatherMonitor';
 
 type WeatherDayWithInamhi = WeatherDayForecast & {
   inamhi: ReturnType<typeof classifyInamhiLitoral>;
 };
 
+type AppView = 'home' | 'monitor' | 'simulator';
+
 export default function App() {
+  const [view, setView] = useState<AppView>('home');
+  if (view === 'monitor') {
+    return <WeatherMonitor onHome={() => setView('home')} onSimulator={() => setView('simulator')} />;
+  }
+  if (view === 'simulator') {
+    return <SimulatorModule onHome={() => setView('home')} />;
+  }
+  return <HomeScreen onMonitor={() => setView('monitor')} onSimulator={() => setView('simulator')} />;
+}
+
+function SimulatorModule({ onHome }: { onHome: () => void }) {
   const [terrain, setTerrain] = useState(() => buildSantoDomingoTerrain());
   const [elevationStatus, setElevationStatus] = useState<'loading' | 'copernicus' | 'offline'>(
     'loading',
   );
+  const [elevationUpdatedAt, setElevationUpdatedAt] = useState<string | null>(null);
 
   const [conditions, setConditions] = useState<SimulationConditions>(
     SCENARIO_PRESETS.normal.conditions,
@@ -67,6 +85,7 @@ export default function App() {
   const [liveWeather, setLiveWeather] = useState<LiveCurrentWeather | null>(null);
   const [useLiveWeatherAtmo, setUseLiveWeatherAtmo] = useState(true);
   const [weatherSource, setWeatherSource] = useState<'live' | 'cache'>('cache');
+  const [weatherUpdatedAt, setWeatherUpdatedAt] = useState<string | null>(null);
   const [selectedWeatherDayIdx, setSelectedWeatherDayIdx] = useState<number | null>(0);
   const userOverrodeWeatherRef = useRef(false);
 
@@ -105,18 +124,20 @@ export default function App() {
           source?: 'live' | 'cache';
           current?: LiveCurrentWeather;
           days?: WeatherDayWithInamhi[];
+          updatedAt?: string;
         }) => {
           if (!active || !data.days || data.days.length === 0) return;
           setWeatherDays(data.days);
           setWeatherSource(data.source ?? 'cache');
-          if (data.current) {
-            setLiveWeather(data.current);
-          }
+          setWeatherUpdatedAt(data.updatedAt ?? null);
+          const hasLiveWeather = data.source === 'live' && Boolean(data.current);
+          setLiveWeather(hasLiveWeather ? data.current! : null);
+          setUseLiveWeatherAtmo(hasLiveWeather);
 
-          // Apply today's actual live Santo Domingo weather immediately on load unless the user already picked a preset
-          if (!userOverrodeWeatherRef.current) {
+          // Only apply current weather to the simulation when the upstream source is live.
+          if (hasLiveWeather && !userOverrodeWeatherRef.current) {
             const today = data.days[0];
-            const liveRainMmHr = data.current?.precipitationMmHr ?? 0;
+            const liveRainMmHr = data.current!.precipitationMmHr;
             const effectiveRain24h =
               liveRainMmHr >= 0.2
                 ? Math.max(today.precipitationMm, Math.min(85, 16 + liveRainMmHr * 6))
@@ -126,11 +147,11 @@ export default function App() {
               today.soilMoisturePct,
               12,
               14,
+              today.hourlyPrecipitationMm,
             );
             setConditions(liveTodayConditions);
             setTargetConditions(liveTodayConditions);
             setSelectedWeatherDayIdx(0);
-            setUseLiveWeatherAtmo(true);
           }
         },
       )
@@ -146,7 +167,7 @@ export default function App() {
     let active = true;
     fetch('/api/elevation')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Elevation fetch failed'))))
-      .then((data: { rows?: number; cols?: number; elevations?: number[] }) => {
+      .then((data: { rows?: number; cols?: number; elevations?: number[]; fetchedAt?: string }) => {
         if (
           !active ||
           data.rows !== 24 ||
@@ -163,6 +184,7 @@ export default function App() {
             data as { rows: number; cols: number; elevations: number[] },
           ),
         );
+        setElevationUpdatedAt(data.fetchedAt ?? null);
         setElevationStatus('copernicus');
       })
       .catch(() => {
@@ -195,43 +217,67 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, [isRampingScenario, targetConditions]);
 
-  const hydrology = useMemo(() => computeHydrologySummary(conditions), [conditions]);
-  latestAudioStateRef.current = {
-    rain24hMm: conditions.rain24hMm,
-    riverRiseM: hydrology.riverRiseM,
-  };
-
-  useEffect(() => {
-    audioRef.current?.update({
-      rain24hMm: conditions.rain24hMm,
-      riverRiseM: hydrology.riverRiseM,
-      cameraPos: cameraZoneRef.current,
-    });
-  }, [conditions.rain24hMm, hydrology.riverRiseM]);
-
+  const hydraulicGeometry = useMemo(() => estimateHydraulicGeometry(terrain), [terrain]);
+  const hydrology = useMemo(
+    () => computeHydrologySummary(conditions, hydraulicGeometry),
+    [conditions, hydraulicGeometry],
+  );
   // Quantize intermediate river stage steps during progressive storm ramps for smooth flood expansion without frame drops
   const floodQueryRiseM = isRampingScenario
     ? Math.round(hydrology.riverRiseM * 16) / 16
     : hydrology.riverRiseM;
 
-  const flood = useMemo(() => {
+  const hydraulicFlood = useMemo(() => {
     const cacheKey =
       !isRampingScenario && conditions.scenarioId !== 'inamhi_vivo'
         ? conditions.scenarioId
         : undefined;
-    return getScenarioFloodResult(terrain, floodQueryRiseM, cacheKey);
-  }, [terrain, conditions.scenarioId, floodQueryRiseM, isRampingScenario]);
+    return getScenarioFloodResult(terrain, floodQueryRiseM, cacheKey, hydraulicGeometry);
+  }, [terrain, hydraulicGeometry, conditions.scenarioId, floodQueryRiseM, isRampingScenario]);
+
+  // The hackathon view deliberately amplifies overbank water for visual storytelling.
+  // Hydrology values and route assessment continue to use the unamplified result above.
+  const prototypeDisplayStageM = useMemo(() => {
+    const physicalStage = hydrology.riverRiseM;
+    const rain = conditions.rain24hMm;
+    const visualSurge = rain <= 10
+      ? 0
+      : rain <= 38
+        ? ((rain - 10) / 28) * 1.5
+        : rain <= 86
+          ? 1.5 + ((rain - 38) / 48) * 2.3
+          : Math.min(2.8 + ((rain - 86) / 54) * 2.2, 5);
+    return Math.min(6, Math.max(physicalStage, physicalStage * 3 + visualSurge));
+  }, [conditions.rain24hMm, hydrology.riverRiseM]);
+
+  latestAudioStateRef.current = {
+    rain24hMm: conditions.rain24hMm,
+    riverRiseM: prototypeDisplayStageM,
+  };
+
+  useEffect(() => {
+    audioRef.current?.update({
+      rain24hMm: conditions.rain24hMm,
+      riverRiseM: prototypeDisplayStageM,
+      cameraPos: cameraZoneRef.current,
+    });
+  }, [conditions.rain24hMm, prototypeDisplayStageM]);
+
+  const flood = useMemo(
+    () => runBathtubFloodFill(terrain, prototypeDisplayStageM),
+    [terrain, prototypeDisplayStageM],
+  );
 
   const route = useMemo(
     () =>
       findSafeEvacuationRoute(
         terrain,
-        flood,
+        hydraulicFlood,
         selectedPoint.row,
         selectedPoint.col,
         SHELTERS,
       ),
-    [terrain, flood, selectedPoint.row, selectedPoint.col],
+    [terrain, hydraulicFlood, selectedPoint.row, selectedPoint.col],
   );
 
   const handleToggleSound = () => {
@@ -241,7 +287,7 @@ export default function App() {
     if (actual) {
       audioRef.current?.update({
         rain24hMm: conditions.rain24hMm,
-        riverRiseM: hydrology.riverRiseM,
+        riverRiseM: prototypeDisplayStageM,
         cameraPos: cameraZoneRef.current,
       });
     }
@@ -273,6 +319,7 @@ export default function App() {
       day.soilMoisturePct,
       targetConditions.culvertBlockagePct,
       targetConditions.upstreamInflowPct,
+      day.hourlyPrecipitationMm,
     );
     setTargetConditions(nextTarget);
     setConditions((prev) => ({ ...prev, scenarioId: 'inamhi_vivo' }));
@@ -354,7 +401,7 @@ export default function App() {
     const summary =
       route.startDepthM >= 0.15
         ? `Tu punto en ${selectedPoint.label} registra ${route.startDepthM.toFixed(2)} m de agua en ${scenarioLabel}. Evacúa de inmediato por ${mainStreets} hacia ${shelterName}, a ${route.distanceM} m (${route.walkMinutes} min a pie).`
-        : `Tu punto en ${selectedPoint.label} se mantiene en zona seca (${route.startElevationM.toFixed(1)} m s.n.m.) bajo ${scenarioLabel} con crecida de +${hydrology.riverRiseM.toFixed(2)} m en el Río Pove. Si el nivel sube, dirígete por ${mainStreets} hacia ${shelterName} (${route.walkMinutes} min a pie).`;
+        : `El escenario muestra ${selectedPoint.label} sin agua modelada en este momento (${route.startElevationM.toFixed(1)} m s.n.m.; tirante normal aproximado en el cauce ${hydrology.riverRiseM.toFixed(2)} m). Esto no garantiza seguridad real. Consulta alertas oficiales y sigue las instrucciones de las autoridades; si ordenan evacuar, considera la ruta del prototipo hacia ${shelterName} (${route.walkMinutes} min a pie).`;
 
     const steps =
       urgencyLevel === 'ZONA_SEGURA'
@@ -370,7 +417,7 @@ export default function App() {
             `Reporta novedades al ECU 911 y espera confirmación oficial del GAD Municipal de Santo Domingo antes de retornar.`,
           ];
 
-    const climateOutlook = `Escala INAMHI Región Litoral: ${hydrology.inamhi.label} (${conditions.rain24hMm} mm en 24h, saturación de suelo ${conditions.soilSaturationPct}% y obstrucción en ductos del ${conditions.culvertBlockagePct}%).`;
+    const climateOutlook = `Rango orientativo del prototipo (${hydrology.inamhi.rangeLabel}): ${conditions.rain24hMm} mm en 24h, saturación de suelo ${conditions.soilSaturationPct}% y obstrucción en ductos del ${conditions.culvertBlockagePct}%. Verifica alertas vigentes en INAMHI.`;
     const safetyTip =
       'Nunca intentes cruzar el Río Pove ni calles con agua por encima de los tobillos; ante cualquier emergencia en Santo Domingo llama de inmediato al ECU 911.';
 
@@ -445,7 +492,7 @@ export default function App() {
     <main
       id="simulador"
       data-scenario={targetConditions.scenarioId}
-      data-river-rise={hydrology.riverRiseM.toFixed(2)}
+      data-river-rise={prototypeDisplayStageM.toFixed(2)}
       data-rain-mm={Math.round(conditions.rain24hMm)}
       data-ramping={isRampingScenario ? 'true' : 'false'}
       data-auto-tour={autoTourActive ? 'true' : 'false'}
@@ -453,10 +500,17 @@ export default function App() {
       data-sound-enabled={soundEnabled ? 'true' : 'false'}
       className="relative w-screen h-screen overflow-hidden bg-slate-900 select-none"
     >
+      <button
+        type="button"
+        onClick={onHome}
+        className="absolute top-3 right-3 z-40 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-800 shadow hover:bg-white"
+      >
+        Inicio
+      </button>
       <TerrainViewport3D
         terrain={terrain}
         flood={flood}
-        riverRiseM={hydrology.riverRiseM}
+        riverRiseM={prototypeDisplayStageM}
         rain24hMm={conditions.rain24hMm}
         liveWeather={liveWeather}
         useLiveWeatherAtmo={useLiveWeatherAtmo}
@@ -545,6 +599,9 @@ export default function App() {
         flood={flood}
         weatherDays={weatherDays}
         weatherSource={weatherSource}
+        weatherUpdatedAt={weatherUpdatedAt}
+        elevationStatus={elevationStatus}
+        elevationUpdatedAt={elevationUpdatedAt}
         selectedWeatherDayIdx={selectedWeatherDayIdx}
         selectedLabel={selectedPoint.label}
         selectedCoords={{ lat: selectedPoint.lat, lon: selectedPoint.lon }}

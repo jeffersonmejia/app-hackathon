@@ -39,6 +39,8 @@ export interface WeatherDayForecast {
   probabilityPct: number;
   windMaxKmh: number;
   soilMoisturePct: number;
+  hourlyPrecipitationMm?: number[];
+  hourlyForecastTimes?: string[];
 }
 
 export interface LiveCurrentWeather {
@@ -152,7 +154,7 @@ export const RIO_POVE_WAYPOINTS: [number, number][] = [
   [-0.256540, -79.170227],
 ];
 
-// Real high-ground shelters & emergency assembly points verified inside Barrio Zaracay
+// Candidate shelters / assembly points configured for the prototype; verify status with GAD/COE.
 export const SHELTERS: ShelterPoint[] = [
   {
     id: 'marista_pio_xii',
@@ -160,7 +162,7 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'escuela',
     lat: -0.25701,
     lon: -79.16235,
-    capacityLabel: 'Canchas y bloque superior (420 personas)',
+    capacityLabel: 'Canchas y bloque superior (capacidad por verificar con GAD/COE)',
     addressNote: 'Av. La Lorena y 6 de Noviembre (cota alta sur)',
   },
   {
@@ -169,7 +171,7 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'instituto',
     lat: -0.25266,
     lon: -79.16106,
-    capacityLabel: 'Patio cubierto (350 personas)',
+    capacityLabel: 'Patio cubierto (capacidad por verificar con GAD/COE)',
     addressNote: 'Av. Abraham Calazacón (cota alta noreste)',
   },
   {
@@ -178,7 +180,7 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'instituto',
     lat: -0.25375,
     lon: -79.16365,
-    capacityLabel: 'Patio institucional (300 personas)',
+    capacityLabel: 'Patio institucional (capacidad por verificar con GAD/COE)',
     addressNote: 'Calle Río Blanco, terraza norte del Río Pove',
   },
   {
@@ -187,7 +189,7 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'emergencia',
     lat: -0.25475,
     lon: -79.16881,
-    capacityLabel: 'Zona abierta de encuentro en cota alta',
+    capacityLabel: 'Punto candidato de encuentro; confirmar seguridad y operación',
     addressNote: 'Av. Quito y Av. de los Tsáchilas',
   },
   {
@@ -196,7 +198,7 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'emergencia',
     lat: -0.25495,
     lon: -79.16565,
-    capacityLabel: 'Punto de coordinación municipal',
+    capacityLabel: 'Punto candidato; confirmar seguridad y operación con GAD/COE',
     addressNote: 'Av. Río Toachi, margen norte elevado',
   },
 ];
