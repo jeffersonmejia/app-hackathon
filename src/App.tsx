@@ -388,32 +388,42 @@ function SimulatorModule({ onHome }: { onHome: () => void }) {
   };
 
   const buildInstantEvacuationPlan = (scenarioLabel: string): EvacuationPlanData => {
-    const shelterName = route.targetShelter?.name ?? 'Punto seguro en cota alta';
-    const mainStreets =
-      route.streetsUsed.length > 0 ? route.streetsUsed.join(' → ') : 'vías altas de Barrio Zaracay';
+    const routeAvailable = Boolean(route.targetShelter && route.path.length > 0);
+    const shelterName = route.targetShelter?.name ?? 'destino por confirmar con las autoridades';
+    const mainStreets = route.streetsUsed.length > 0 ? route.streetsUsed.join(' → ') : '';
     const urgencyLevel: EvacuationPlanData['urgencyLevel'] =
-      route.startDepthM >= 0.45
+      !routeAvailable
+        ? route.startDepthM >= 0.45
+          ? 'EVACUACION_INMEDIATA'
+          : 'PREVENTIVO'
+        : route.startDepthM >= 0.45
         ? 'EVACUACION_INMEDIATA'
         : route.startDepthM >= 0.15 || hydrology.riverRiseM >= 2.2
           ? 'PREVENTIVO'
           : 'ZONA_SEGURA';
 
-    const summary =
-      route.startDepthM >= 0.15
-        ? `Tu punto en ${selectedPoint.label} registra ${route.startDepthM.toFixed(2)} m de agua en ${scenarioLabel}. Evacúa de inmediato por ${mainStreets} hacia ${shelterName}, a ${route.distanceM} m (${route.walkMinutes} min a pie).`
-        : `El escenario muestra ${selectedPoint.label} sin agua modelada en este momento (${route.startElevationM.toFixed(1)} m s.n.m.; tirante normal aproximado en el cauce ${hydrology.riverRiseM.toFixed(2)} m). Esto no garantiza seguridad real. Consulta alertas oficiales y sigue las instrucciones de las autoridades; si ordenan evacuar, considera la ruta del prototipo hacia ${shelterName} (${route.walkMinutes} min a pie).`;
+    const summary = !routeAvailable
+      ? `El modelo no puede verificar una ruta peatonal segura desde ${selectedPoint.label} bajo ${scenarioLabel}. No cruces puentes ni el cauce por indicación del prototipo. Consulta la ruta de evacuación oficial con el COE/GAD y llama al ECU 911 ante peligro inmediato.`
+      : route.startDepthM >= 0.15
+        ? `El escenario muestra ${route.startDepthM.toFixed(2)} m de agua en ${selectedPoint.label}. El modelo encuentra una ruta candidata por ${mainStreets} hacia ${shelterName} (${route.distanceM} m; ${route.walkMinutes} min), pero no valida en terreno el estado de calles, puentes o destino. Sigue la indicación oficial de evacuación.`
+        : `El escenario muestra ${selectedPoint.label} sin agua modelada (${route.startElevationM.toFixed(1)} m s.n.m.; tirante estimado del cauce ${hydrology.riverRiseM.toFixed(2)} m). Esto no confirma seguridad. Si las autoridades ordenan evacuar, considera la ruta candidata por ${mainStreets} hacia ${shelterName} (${route.walkMinutes} min) solo tras verificarla localmente.`;
 
-    const steps =
-      urgencyLevel === 'ZONA_SEGURA'
+    const steps = !routeAvailable
+      ? [
+          'No uses como destino un marcador del prototipo: son sitios candidatos, no refugios confirmados.',
+          'No cruces puentes, el río ni calles inundadas; busca indicaciones del COE/GAD en un lugar protegido.',
+          'Si hay agua subiendo, daños visibles o peligro inmediato, aléjate del cauce y llama al ECU 911.',
+        ]
+      : urgencyLevel === 'ZONA_SEGURA'
         ? [
             `Mantén preparada tu mochila de emergencia y vigila el cauce del Río Pove y los boletines INAMHI (${hydrology.inamhi.label}).`,
-            `Reconoce la salida más directa hacia cota alta tomando ${mainStreets}.`,
-            `En caso de lluvia intensa o alerta de desbordamiento, trasládate a pie hacia ${shelterName} (${route.distanceM} m, ${route.walkMinutes} min).`,
+            `Reconoce la ruta candidata por ${mainStreets}; confirma que esté habilitada con las autoridades.`,
+            `Si las autoridades ordenan evacuar, dirígete hacia ${shelterName} solo después de verificar la ruta y el destino.`,
           ]
         : [
             `Corta la energía eléctrica y el gas de tu vivienda y toma documentos personales, agua y linterna.`,
-            `Sal a pie sin cruzar zonas con corriente fuerte siguiendo la ruta segura por ${mainStreets}.`,
-            `Llega al punto de refugio en cota alta: ${shelterName} (${route.distanceM} m, aprox. ${route.walkMinutes} min a pie).`,
+            `Si se dispone evacuar, usa solo una ruta confirmada por las autoridades; no cruces puentes o agua en movimiento.`,
+            `El destino del modelo es candidato, no refugio confirmado: ${shelterName}.`,
             `Reporta novedades al ECU 911 y espera confirmación oficial del GAD Municipal de Santo Domingo antes de retornar.`,
           ];
 
@@ -443,6 +453,10 @@ function SimulatorModule({ onHome }: { onHome: () => void }) {
 
     // Show accurate visual evacuation plan immediately on screen (no waiting or Drive required)
     setEvacuationPlan(buildInstantEvacuationPlan(scenarioLabel));
+    if (!route.targetShelter || route.path.length === 0) {
+      setIsGenerating(false);
+      return;
+    }
     setIsGenerating(true);
 
     const upcomingSummary = weatherDays
@@ -465,7 +479,7 @@ function SimulatorModule({ onHome }: { onHome: () => void }) {
           rain24hMm: conditions.rain24hMm,
           soilSaturationPct: conditions.soilSaturationPct,
           culvertBlockagePct: conditions.culvertBlockagePct,
-          shelterName: route.targetShelter?.name ?? 'Punto seguro en cota alta',
+          shelterName: route.targetShelter?.name ?? 'Sin destino verificado',
           shelterAddress: route.targetShelter?.addressNote ?? 'Santo Domingo',
           distanceM: route.distanceM,
           walkMinutes: route.walkMinutes,

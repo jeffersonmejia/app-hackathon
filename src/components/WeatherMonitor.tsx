@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BellRing, CloudRain, ExternalLink, MapPin, RefreshCw, ShieldAlert, ShieldCheck, Waves } from 'lucide-react';
 import {
   CACHED_WEATHER_FORECAST,
@@ -45,6 +45,10 @@ export function WeatherMonitor({ onHome, onSimulator }: { onHome: () => void; on
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(
+    () => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+  const previousAlertRankRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -91,6 +95,51 @@ export function WeatherMonitor({ onHome, onSimulator }: { onHome: () => void; on
   const day = forecast.days?.[0];
   const live = forecast.source === 'live' && Boolean(checkedAt) && Date.now() - new Date(checkedAt!).getTime() < 30 * 60 * 1000;
   const assessment = useMemo(() => live ? assessForecast(day) : assessForecast(undefined), [day, live]);
+  const alertRank = assessment.level === 'alto' ? 3 : assessment.level === 'preparacion' ? 2 : 0;
+
+  const sendBrowserAlert = (title: string, body: string) => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const notification = new Notification(title, { body, tag: 'zaracay-preventive-alert' });
+    notification.onclick = () => window.focus();
+  };
+
+  useEffect(() => {
+    if (!live) {
+      previousAlertRankRef.current = null;
+      return;
+    }
+    const previousRank = previousAlertRankRef.current;
+    if (previousRank !== null ? alertRank > previousRank : alertRank >= 2) {
+      if (alertRank < 2 || notificationPermission !== 'granted') {
+        previousAlertRankRef.current = alertRank;
+        return;
+      }
+      sendBrowserAlert(
+        `Zaracay · ${assessment.title}`,
+        `${day?.precipitationMm ?? 0} mm de lluvia pronosticada. Abre el monitoreo para revisar las acciones y la ruta candidata.`,
+      );
+    }
+    previousAlertRankRef.current = alertRank;
+  }, [alertRank, assessment.title, day?.precipitationMm, live, notificationPermission]);
+
+  const enableBrowserAlerts = async () => {
+    if (typeof Notification === 'undefined') {
+      setNotificationPermission('unsupported');
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      setNotificationPermission(permission);
+      if (permission === 'granted' && live && alertRank >= 2) {
+        sendBrowserAlert(
+          `Zaracay · ${assessment.title}`,
+          `${day?.precipitationMm ?? 0} mm de lluvia pronosticada. Abre el monitoreo para revisar las acciones y la ruta candidata.`,
+        );
+      }
+    } catch {
+      setNotificationPermission('denied');
+    }
+  };
   const routePlan = useMemo(() => {
     if (!live || !day) return null;
     const geometry = estimateHydraulicGeometry(terrain);
@@ -177,12 +226,12 @@ export function WeatherMonitor({ onHome, onSimulator }: { onHome: () => void; on
               {nextAction.map((item, index) => <li key={item} className="flex gap-3 text-sm leading-relaxed"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-bold">{index + 1}</span><span>{item}</span></li>)}
             </ol>
             {live && shouldShowRoute && routePlan?.route.targetShelter && <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-cyan-700" /> Ruta de preparación desde {ZARACAY_DEFAULT_POINT.name}</p>
+              <p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-cyan-700" /> Ruta candidata de preparación desde {ZARACAY_DEFAULT_POINT.name}</p>
               <p className="mt-2 text-sm">Hacia <strong>{routePlan.route.targetShelter.name}</strong> · {routePlan.route.distanceM} m · aprox. {routePlan.route.walkMinutes} min caminando.</p>
               <p className="mt-1 text-xs text-slate-600">Vías modeladas: {routePlan.route.streetsUsed.join(' → ') || 'Salida hacia terreno alto'}.</p>
-              <p className="mt-3 text-xs font-semibold text-amber-900">Ruta ilustrativa calculada por el prototipo. Confirma accesibilidad y destino con las autoridades; nunca cruces agua en movimiento.</p>
+              <p className="mt-3 text-xs font-semibold text-amber-900">Ruta ilustrativa del prototipo: no cruza el río y evita destinos cercanos a puentes mapeados. Confirma calle y destino con las autoridades; nunca cruces agua en movimiento.</p>
             </div>}
-            {live && shouldShowRoute && routePlan && !routePlan.route.targetShelter && <p className="mt-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">El modelo no encontró un refugio candidato con acceso seco. Consulta a las autoridades locales; no asumas que la ruta está despejada.</p>}
+            {live && shouldShowRoute && routePlan && !routePlan.route.targetShelter && <p className="mt-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">No se encontró una ruta candidata sin cruzar el río o pasar por sitios demasiado próximos a puentes. No uses el modelo para improvisar un cruce; consulta al COE/GAD sobre una ruta oficial.</p>}
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -198,12 +247,16 @@ export function WeatherMonitor({ onHome, onSimulator }: { onHome: () => void; on
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm">
           <div><p className="font-semibold">{live ? 'Pronóstico actualizado desde Open-Meteo' : 'Pronóstico en espera de una consulta en vivo'}</p><p className="mt-1 text-xs text-slate-500">Consulta automática cada 15 minutos mientras esta pantalla está abierta. {checkedAt ? `Última consulta ${formatTime(checkedAt)}.` : 'Aún no se ha confirmado la consulta.'}</p></div>
           <div className="flex flex-wrap gap-2">
+            {notificationPermission === 'default' && <button onClick={() => void enableBrowserAlerts()} className="rounded-lg border border-cyan-700 px-3 py-2 font-semibold text-cyan-900 hover:bg-cyan-50"><BellRing className="mr-1 inline h-4 w-4" /> Activar alarmas</button>}
+            {notificationPermission === 'granted' && <span className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800"><BellRing className="mr-1 inline h-4 w-4" /> Alarmas activadas</span>}
+            {notificationPermission === 'denied' && <span className="self-center text-xs text-slate-500">Permiso bloqueado en el navegador</span>}
+            {notificationPermission === 'unsupported' && <span className="self-center text-xs text-slate-500">Este navegador no admite alarmas web</span>}
             <button onClick={() => { setIsRefreshing(true); fetch('/api/weather', { cache: 'no-store' }).then(async (r) => { if (!r.ok) throw new Error(); const d = await r.json() as ForecastPayload; setForecast(d); setCheckedAt(new Date().toISOString()); setRefreshError(false); }).catch(() => setRefreshError(true)).finally(() => setIsRefreshing(false)); }} disabled={isRefreshing} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold hover:bg-slate-50 disabled:opacity-50"><RefreshCw className={`mr-1 inline h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Actualizar</button>
             <a href="https://servicios.inamhi.gob.ec/alertas/" target="_blank" rel="noreferrer" className="rounded-lg bg-slate-900 px-3 py-2 font-semibold text-white hover:bg-slate-700">Alertas INAMHI <ExternalLink className="ml-1 inline h-3.5 w-3.5" /></a>
           </div>
         </section>
 
-        <p className="pb-5 text-xs leading-relaxed text-slate-500">La señal preventiva combina lluvia pronosticada, probabilidad, saturación modelada y máximos horarios con umbrales de demostración, no oficiales. Open-Meteo entrega un pronóstico modelado, no una observación local ni una alerta oficial. La pantalla debe permanecer abierta para consultar cada 15 minutos; no envía notificaciones en segundo plano. Ante emergencia llama al ECU 911 y sigue únicamente las instrucciones de las autoridades.</p>
+        <p className="pb-5 text-xs leading-relaxed text-slate-500">La señal preventiva combina lluvia pronosticada, probabilidad, saturación modelada y máximos horarios con umbrales de demostración, no oficiales. Open-Meteo entrega un pronóstico modelado, no una observación local ni una alerta oficial. Las alarmas web requieren permiso, la pantalla abierta y el navegador activo; no son notificaciones push si cierras la app. Ante emergencia llama al ECU 911 y sigue únicamente las instrucciones de las autoridades.</p>
       </div>
     </main>
   );

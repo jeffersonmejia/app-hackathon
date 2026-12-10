@@ -348,7 +348,7 @@ function buildRedondelGroup(textures: ZaracayTextureBundle): THREE.Group {
   return group;
 }
 
-function buildShelterBeaconGroup(isDry: boolean, category: ShelterPoint['category']): THREE.Group {
+function buildShelterBeaconGroup(isDry: boolean): THREE.Group {
   const group = new THREE.Group();
 
   const baseMat = new THREE.MeshStandardMaterial({
@@ -360,11 +360,8 @@ function buildShelterBeaconGroup(isDry: boolean, category: ShelterPoint['categor
   base.position.y = 0.06;
   group.add(base);
 
-  const mastColor = isDry
-    ? category === 'hospital'
-      ? 0x059669
-      : 0x0f766e
-    : 0xd97706;
+  // Amber means candidate/unverified site, never a certification of safety.
+  const mastColor = isDry ? 0xb45309 : 0xbe123c;
   const mastMat = new THREE.MeshStandardMaterial({
     color: mastColor,
     roughness: 0.35,
@@ -375,8 +372,8 @@ function buildShelterBeaconGroup(isDry: boolean, category: ShelterPoint['categor
   group.add(mast);
 
   const crownMat = new THREE.MeshStandardMaterial({
-    color: isDry ? 0x10b981 : 0xf59e0b,
-    emissive: isDry ? 0x064e3b : 0x78350f,
+    color: isDry ? 0xf59e0b : 0xf43f5e,
+    emissive: isDry ? 0x78350f : 0x881337,
     emissiveIntensity: 0.45,
     roughness: 0.2,
     metalness: 0.3,
@@ -2651,10 +2648,18 @@ export function TerrainViewport3D({
         const sx = ((_projVec.x + 1) / 2) * w;
         const sy = ((-_projVec.y + 1) / 2) * h;
         const isTarget = state.route.targetShelter?.id === s.id;
+        const nearBridge = BRIDGES.some((bridge) => {
+          const meanLat = ((s.lat + bridge.lat) / 2) * Math.PI / 180;
+          return Math.hypot((s.lat - bridge.lat) * 111_320, (s.lon - bridge.lon) * 111_320 * Math.cos(meanLat)) < 125;
+        });
         if (_projVec.z < 1 && _projVec.z > -1 && sx >= 48 && sx <= w - 48 && sy >= 64 && sy <= h - 90) {
           candidates.push({
             id: s.id,
-            text: isTarget ? `${s.name} (Meta)` : s.name,
+            text: nearBridge
+              ? `${s.name} (cerca de puente · verificar)`
+              : isTarget
+                ? `${s.name} (ruta candidata)`
+                : `${s.name} (sitio candidato)`,
             kind: 'shelter',
             x: sx,
             y: sy,
@@ -3474,7 +3479,7 @@ export function TerrainViewport3D({
       for (const s of curShelters) {
         const sp = sampleTerrainAt(s.lat, s.lon);
         const isDry = curFlood.depths[sp.row * cols + sp.col] < 0.15;
-        const grp = buildShelterBeaconGroup(isDry, s.category);
+        const grp = buildShelterBeaconGroup(isDry);
         // Offset Parque Zaracay beacon outside the hero plaza frame on Av. 29 de Mayo corner
         const ox = s.id === 'parque_zaracay' ? 2.15 : 0;
         const oz = s.id === 'parque_zaracay' ? -3.15 : 0;

@@ -555,12 +555,12 @@ export function FloatingSimHud({
                 </span>
                 <span className="inline-flex items-center gap-1.5 text-slate-600 truncate">
                   <Route className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
-                  <strong className="text-slate-900">{route.targetShelter?.name ?? 'N/D'}</strong>
-                  <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-500">
+                  <strong className="text-slate-900">{route.targetShelter?.name ?? 'Ruta no verificada'}</strong>
+                  {route.targetShelter && <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-500">
                     <span>({route.distanceM} m,</span>
                     <Clock className="w-3 h-3" aria-hidden="true" />
                     <span>{route.walkMinutes} min)</span>
-                  </span>
+                  </span>}
                 </span>
                 {!isDefaultPoint && (
                   <button
@@ -586,8 +586,9 @@ export function FloatingSimHud({
                   </span>
                   <span className="inline-flex items-center gap-1">
                     <Navigation className="w-3 h-3 text-emerald-600" aria-hidden="true" />
-                    <span>Ruta segura</span>
+                    <span>{route.targetShelter ? 'Ruta candidata' : 'Sin ruta verificada'}</span>
                   </span>
+                  <span className="text-amber-800">Marcadores ámbar: sitios candidatos, no refugios confirmados</span>
                 </div>
 
                 <button

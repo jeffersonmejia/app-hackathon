@@ -136,7 +136,9 @@ export function SimModals({
       `Ubicación evaluada: ${selectedLabel}`,
       `Rango de lluvia orientativo del prototipo: ${hydrology.inamhi.label} (${hydrology.inamhi.rangeLabel})`,
       `Tirante normal aproximado del cauce: ${hydrology.riverRiseM.toFixed(2)} m`,
-      `Destino candidato (verificar con GAD/COE): ${route.targetShelter?.name ?? 'N/D'} (${route.distanceM} m, ${route.walkMinutes} min a pie)`,
+      route.targetShelter && route.path.length > 0
+        ? `Destino candidato (verificar con GAD/COE): ${route.targetShelter.name} (${route.distanceM} m, ${route.walkMinutes} min a pie)`
+        : 'Ruta no verificada: confirmar destino y recorrido con COE/GAD; el prototipo no recomienda cruzar el río ni puentes.',
       '',
       `NIVEL DE URGENCIA: ${plan.urgencyLevel}`,
       plan.summary,
@@ -499,20 +501,20 @@ export function SimModals({
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                    <ShieldCheck className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                    <MapPin className="w-3 h-3 text-amber-700" aria-hidden="true" />
                     Destino candidato
                   </div>
                   <div className="font-semibold text-slate-900 mt-0.5 truncate">
-                    {route.targetShelter?.name ?? 'Cota alta'}
+                    {route.targetShelter?.name ?? 'Sin ruta candidata disponible'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Clock className="w-3 h-3 text-blue-700" aria-hidden="true" />
-                    Ruta segura
+                    Ruta candidata
                   </div>
-                  <div className="font-mono-tabular font-semibold text-emerald-700 mt-0.5">
-                    {route.distanceM} m ({route.walkMinutes} min)
+                  <div className={`font-mono-tabular font-semibold mt-0.5 ${route.targetShelter ? 'text-slate-700' : 'text-rose-700'}`}>
+                    {route.targetShelter ? `${route.distanceM} m (${route.walkMinutes} min)` : 'No calculable'}
                   </div>
                 </div>
               </div>
@@ -521,8 +523,8 @@ export function SimModals({
                 <p className="text-xs text-slate-600 flex items-center gap-1.5">
                   <Route className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
                   <span>
-                    Vías sugeridas:{' '}
-                    <span className="font-medium text-slate-800">{route.streetsUsed.join(' → ')}</span>
+                    {route.targetShelter ? 'Vías candidatas (verificar): ' : 'El modelo no recomienda cruzar puentes ni el río. Consulta la ruta oficial.'}{' '}
+                    {route.targetShelter && <span className="font-medium text-slate-800">{route.streetsUsed.join(' → ')}</span>}
                   </span>
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
