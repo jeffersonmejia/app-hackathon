@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, BellRing, CloudRain, ExternalLink, MapPin, RefreshCw, ShieldAlert, ShieldCheck, Waves } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, BellRing, CloudRain, ExternalLink, MapPin, RefreshCw, ShieldAlert, ShieldCheck, Waves } from 'lucide-react';
 import {
   CACHED_WEATHER_FORECAST,
   SHELTERS,
@@ -176,87 +176,88 @@ export function WeatherMonitor({ onHome, onSimulator }: { onHome: () => void; on
       : ['Mantén el teléfono cargado y revisa cambios del pronóstico.', 'No te acerques al cauce para observar una crecida.', 'Consulta el nivel oficial de alerta antes de decidir una evacuación.'];
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900">
-      <header className="bg-[#071521] text-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-5 sm:px-8">
-          <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-cyan-300 text-slate-950"><Waves className="h-5 w-5" /></div>
-            <div><p className="font-display font-bold">Monitoreo preventivo</p><p className="text-xs text-slate-400">Río Pove · Santo Domingo</p></div>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={onHome} className="rounded-lg border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800"><ArrowLeft className="mr-1 inline h-4 w-4" /> Inicio</button>
-            <button onClick={onSimulator} className="rounded-lg bg-cyan-300 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-cyan-200">Simulador 3D</button>
-          </div>
+    <main className="min-h-screen bg-[#f5f7f4] text-[#17251f] lg:flex">
+      <aside className="flex w-full shrink-0 items-center justify-between border-b border-[#dfe6de] bg-[#fbfcf9] px-5 py-3 lg:fixed lg:inset-y-0 lg:left-0 lg:w-[218px] lg:flex-col lg:items-stretch lg:border-b-0 lg:border-r lg:px-5 lg:py-7">
+        <button onClick={onHome} className="flex items-center gap-3 text-left lg:items-start">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#173d34] text-[#d7e9b6]"><Waves className="h-5 w-5" /></span>
+          <span><span className="block font-display text-sm font-bold">Zaracay</span><span className="block text-[10px] uppercase tracking-[.18em] text-[#718078]">Resiliente</span></span>
+        </button>
+        <div className="flex items-center gap-2 lg:mt-14 lg:flex-col lg:items-stretch lg:gap-2">
+          <p className="hidden px-3 pb-2 text-[9px] font-bold uppercase tracking-[.2em] text-[#849184] lg:block">Espacio comunitario</p>
+          <button className="rounded-xl bg-[#e8ddca] px-3 py-2.5 text-left text-xs font-semibold text-[#294238] lg:text-sm"><CloudRain className="mr-2 inline h-4 w-4 text-[#c15f3c]" /> Monitoreo</button>
+          <button onClick={onSimulator} className="rounded-xl px-3 py-2.5 text-left text-xs font-medium text-[#5d6c62] transition hover:bg-[#edf2e9] lg:text-sm"><Waves className="mr-2 inline h-4 w-4" /> Simulador 3D</button>
         </div>
-      </header>
+        <div className="hidden lg:mt-auto lg:block">
+          <div className="border-t border-[#ded4c2] pt-4">
+            <p className="text-[9px] font-bold uppercase tracking-[.18em] text-[#849184]">Ubicación</p>
+            <p className="mt-2 text-xs font-semibold">Río Pove</p><p className="text-[11px] text-[#718078]">Santo Domingo, Ecuador</p>
+          </div>
+          <button onClick={onHome} className="mt-5 text-xs font-medium text-[#5d6c62] hover:text-[#352d25]"><ArrowLeft className="mr-2 inline h-3.5 w-3.5" /> Volver al inicio</button>
+        </div>
+        <span className="flex items-center gap-1.5 text-[10px] text-[#718078] lg:hidden"><span className={`h-1.5 w-1.5 rounded-full ${live ? 'bg-[#698652]' : 'bg-[#c15f3c]'}`} />{live ? 'En vivo' : 'Sin datos en vivo'}</span>
+      </aside>
 
-      <div className="mx-auto max-w-6xl space-y-5 px-5 py-7 sm:px-8">
-        <section className={`rounded-2xl border p-5 sm:p-7 ${colorClasses}`}>
-          <div className="flex flex-wrap items-start justify-between gap-5">
-            <div className="flex max-w-3xl gap-4">
-              <div className="mt-1"><ShieldAlert className="h-8 w-8" /></div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="font-display text-2xl font-extrabold">{assessment.title}</h1>
-                  {!live && <span className="rounded-full bg-white/80 px-2.5 py-1 text-xs font-bold">SIN DATOS EN VIVO</span>}
-                  {live && <span className="rounded-full bg-white/80 px-2.5 py-1 text-xs font-bold">SEÑAL AUTOMÁTICA · PROTOTIPO</span>}
-                </div>
-                <p className="mt-2 leading-relaxed">{assessment.message}</p>
+      <div className="min-w-0 flex-1 px-4 py-6 sm:px-7 lg:ml-[218px] lg:px-10 lg:py-9 xl:px-14">
+        <div className="mx-auto max-w-[1180px]">
+          <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+            <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-[#6d9050]">Panel de situación <span className="mx-1 text-[#cbd4c8]">/</span> Comunidad Zaracay</p><h1 className="mt-2 font-display text-2xl font-bold tracking-[-.04em] sm:text-3xl">Monitoreo preventivo</h1><p className="mt-1 text-xs text-[#718078]">Una lectura sencilla de las condiciones y los próximos pasos.</p></div>
+            <div className="hidden items-center gap-2 text-[10px] font-semibold uppercase tracking-[.12em] text-[#718078] sm:flex"><span className={`h-2 w-2 rounded-full ${live ? 'bg-[#698652]' : 'bg-[#c15f3c]'}`} />{live ? 'Pronóstico consultado' : 'Pronóstico no disponible'}</div>
+          </header>
+
+          <section className="grid overflow-hidden rounded-2xl bg-[#dcebd2] text-[#18382d] shadow-[0_12px_30px_rgba(23,61,52,.10)] md:grid-cols-[1fr_230px]">
+            <div className="p-5 sm:p-7">
+              <p className="text-[9px] font-bold uppercase tracking-[.2em] text-[#527453]/80">Estado preventivo · Prototipo</p>
+              <div className="mt-2 flex items-center gap-3"><h2 className="font-display text-2xl font-bold tracking-[-.04em] sm:text-3xl">{assessment.title}</h2><ShieldAlert className="h-5 w-5 shrink-0 text-[#527453]/75" /></div>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#345448]/90">{assessment.message}</p>
+              {!live && <p className="mt-3 text-[11px] font-semibold text-[#345448]/85">Sin datos recientes · Consulta las alertas oficiales del INAMHI.</p>}
+            </div>
+            <div className="flex items-center justify-between border-t border-[#b9cdb0] bg-[#c9dfbd] px-5 py-4 md:flex-col md:items-start md:justify-center md:border-l md:border-t-0 md:px-6">
+              <p className="text-[9px] font-bold uppercase tracking-[.16em] text-[#527453]/80">Lluvia prevista · 24 h</p>
+              <p className="font-display text-3xl font-bold tracking-tight">{live ? day?.precipitationMm ?? 0 : '—'} <span className="text-sm font-semibold">{live ? 'mm' : ''}</span></p>
+              {live && <p className="text-[11px] text-[#713b2a]/80">Probabilidad {day?.probabilityPct ?? 0}%</p>}
+            </div>
+          </section>
+
+          {!live && <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e6c88f] bg-[#fbf3df] px-4 py-3 text-xs leading-5 text-[#72562e]"><p><strong>Pronóstico sin confirmar.</strong> Se muestran datos solo cuando la consulta en vivo se verifica.</p><a className="shrink-0 font-bold underline underline-offset-2" href="https://servicios.inamhi.gob.ec/alertas/" target="_blank" rel="noreferrer">Consultar INAMHI <ExternalLink className="ml-1 inline h-3 w-3" /></a></section>}
+
+          <div className="mt-5 grid gap-4 xl:grid-cols-[1.08fr_.92fr]">
+            <section className="rounded-2xl border border-[#dfe6de] bg-white p-5 sm:p-6">
+              <div className="flex items-start justify-between"><div><p className="text-[9px] font-bold uppercase tracking-[.18em] text-[#849184]">Guía comunitaria</p><h2 className="mt-1 font-display text-lg font-bold tracking-[-.02em]">Qué hacer ahora</h2></div><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#edf3e6] text-[#58794a]"><BellRing className="h-4 w-4" /></span></div>
+              <ol className="mt-4 divide-y divide-[#e5eae1]">
+                {nextAction.map((item, index) => <li key={item} className="flex gap-3 py-3 text-[13px] leading-5 text-[#4f6057]"><span className="font-display text-xs font-bold text-[#6d9050]">0{index + 1}</span><span>{item}</span></li>)}
+              </ol>
+              {live && shouldShowRoute && routePlan?.route.targetShelter && <div className="mt-3 rounded-xl bg-[#f1f5ef] p-4">
+                <p className="flex items-center gap-2 text-xs font-bold text-[#294238]"><MapPin className="h-4 w-4 text-[#58794a]" /> Ruta candidata desde {ZARACAY_DEFAULT_POINT.name}</p>
+                <p className="mt-2 text-xs leading-5 text-[#4f6057]">Hacia <strong>{routePlan.route.targetShelter.name}</strong> · {routePlan.route.distanceM} m · aprox. {routePlan.route.walkMinutes} min.</p>
+                <p className="mt-1 text-[10px] leading-4 text-[#718078]">Vías modeladas: {routePlan.route.streetsUsed.join(' → ') || 'Salida hacia terreno alto'}.</p>
+                <p className="mt-2 border-t border-[#dce5d9] pt-2 text-[10px] font-medium leading-4 text-[#53694f]">Ruta ilustrativa, no oficial. Confirma calle y destino con las autoridades; nunca cruces agua en movimiento.</p>
+              </div>}
+              {live && shouldShowRoute && routePlan && !routePlan.route.targetShelter && <p className="mt-3 rounded-xl bg-[#f7f5e9] p-3 text-xs leading-5 text-[#5d624d]">No se encontró una ruta candidata segura en el modelo. Consulta al COE/GAD sobre una ruta oficial.</p>}
+            </section>
+
+            <section className="rounded-2xl border border-[#dfe6de] bg-white p-5 sm:p-6">
+              <div className="flex items-start justify-between"><div><p className="text-[9px] font-bold uppercase tracking-[.18em] text-[#849184]">Pronóstico consultado</p><h2 className="mt-1 font-display text-lg font-bold tracking-[-.02em]">Próximos días</h2></div><CloudRain className="mt-1 h-5 w-5 text-[#58794a]" /></div>
+              <div className="mt-4 space-y-2">
+                {(live ? forecast.days ?? [] : []).map((item, index) => <div key={item.date} className="flex items-center justify-between gap-3 rounded-xl bg-[#f1f5ef] px-3.5 py-3"><div className="min-w-0"><p className="text-xs font-bold text-[#294238]">{item.label}</p><p className="mt-1 truncate text-[10px] text-[#718078]">Prob. lluvia {item.probabilityPct}% · humedad modelada {item.soilMoisturePct}%</p></div><p className="shrink-0 font-display text-lg font-bold text-[#294238]">{item.precipitationMm}<span className="ml-1 text-[10px] font-medium">mm</span></p></div>)}
+                {!live && <p className="rounded-xl bg-[#f1f5ef] px-3.5 py-3 text-xs leading-5 text-[#718078]">No se muestran datos guardados como si fueran actuales.</p>}
               </div>
-            </div>
-            <div className="min-w-44 rounded-xl bg-white/75 px-4 py-3 text-sm">
-              <p className="text-xs font-semibold uppercase tracking-wide opacity-70">Pronóstico próximo 24 h</p>
-              <p className="mt-1 font-display text-2xl font-extrabold">{live ? `${day?.precipitationMm ?? 0} mm` : 'No disponible'}</p>
-              {live && <p className="text-xs">Probabilidad máx. {day?.probabilityPct ?? 0}%</p>}
-            </div>
+              {live && <div className="mt-3 flex items-start gap-2 border-t border-[#e3dacb] pt-3 text-[10px] leading-4 text-[#6d685c]"><ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#71885a]" />{earliestRainHour ? `Posible hora con lluvia ≥5 mm: ${earliestRainHour}.` : 'No aparece una hora con lluvia ≥5 mm en el perfil consultado.'}</div>}
+            </section>
           </div>
-        </section>
 
-        {!live && <section className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-          <strong>La app no pudo confirmar un pronóstico reciente.</strong> {refreshError ? 'Falló la consulta automática.' : 'Los datos de respaldo sirven solo para demostración.'} Por seguridad, no genera una alerta de riesgo con información guardada. Revisa <a className="font-bold underline" href="https://servicios.inamhi.gob.ec/alertas/" target="_blank" rel="noreferrer">las alertas oficiales del INAMHI</a>.
-        </section>}
-
-        <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-            <div className="flex items-center justify-between gap-3">
-              <div><p className="text-xs font-bold uppercase tracking-wider text-slate-500">Ventana de preparación</p><h2 className="mt-1 font-display text-xl font-bold">Qué hacer ahora</h2></div>
-              <BellRing className="h-6 w-6 text-cyan-700" />
+          <section className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#dfe6de] bg-white px-4 py-4 sm:px-5">
+            <div><p className="text-xs font-semibold text-[#294238]">{live ? 'Fuente: pronóstico Open-Meteo' : 'En espera de consulta en vivo'}</p><p className="mt-1 text-[10px] text-[#718078]">Actualización automática cada 15 min · {checkedAt ? `Última consulta ${formatTime(checkedAt)}.` : 'Sin consulta confirmada.'}</p></div>
+            <div className="flex flex-wrap gap-2">
+              {notificationPermission === 'default' && <button onClick={() => void enableBrowserAlerts()} className="rounded-lg border border-[#dce5d9] px-3 py-2 text-[11px] font-semibold text-[#345448] hover:bg-[#f1f5ef]"><BellRing className="mr-1 inline h-3.5 w-3.5" /> Activar avisos</button>}
+              {notificationPermission === 'granted' && <span className="self-center text-[10px] font-semibold text-[#637c4d]">Avisos activados</span>}
+              {notificationPermission === 'denied' && <span className="self-center text-[10px] text-[#718078]">Permiso bloqueado</span>}
+              {notificationPermission === 'unsupported' && <span className="self-center text-[10px] text-[#718078]">Avisos no disponibles</span>}
+              <button onClick={() => { setIsRefreshing(true); fetch('/api/weather', { cache: 'no-store' }).then(async (r) => { if (!r.ok) throw new Error(); const d = await r.json() as ForecastPayload; setForecast(d); setCheckedAt(new Date().toISOString()); setRefreshError(false); }).catch(() => setRefreshError(true)).finally(() => setIsRefreshing(false)); }} disabled={isRefreshing} className="rounded-lg border border-[#dce5d9] px-3 py-2 text-[11px] font-semibold text-[#345448] hover:bg-[#f1f5ef] disabled:opacity-50"><RefreshCw className={`mr-1 inline h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} /> Actualizar</button>
+              <a href="https://servicios.inamhi.gob.ec/alertas/" target="_blank" rel="noreferrer" className="rounded-lg bg-[#173d34] px-3 py-2 text-[11px] font-semibold text-white hover:bg-[#28594b]">Alertas oficiales <ExternalLink className="ml-1 inline h-3 w-3" /></a>
             </div>
-            <ol className="mt-5 space-y-3">
-              {nextAction.map((item, index) => <li key={item} className="flex gap-3 text-sm leading-relaxed"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs font-bold">{index + 1}</span><span>{item}</span></li>)}
-            </ol>
-            {live && shouldShowRoute && routePlan?.route.targetShelter && <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="flex items-center gap-2 text-sm font-bold"><MapPin className="h-4 w-4 text-cyan-700" /> Ruta candidata de preparación desde {ZARACAY_DEFAULT_POINT.name}</p>
-              <p className="mt-2 text-sm">Hacia <strong>{routePlan.route.targetShelter.name}</strong> · {routePlan.route.distanceM} m · aprox. {routePlan.route.walkMinutes} min caminando.</p>
-              <p className="mt-1 text-xs text-slate-600">Vías modeladas: {routePlan.route.streetsUsed.join(' → ') || 'Salida hacia terreno alto'}.</p>
-              <p className="mt-3 text-xs font-semibold text-amber-900">Ruta ilustrativa del prototipo: no cruza el río y evita destinos cercanos a puentes mapeados. Confirma calle y destino con las autoridades; nunca cruces agua en movimiento.</p>
-            </div>}
-            {live && shouldShowRoute && routePlan && !routePlan.route.targetShelter && <p className="mt-5 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">No se encontró una ruta candidata sin cruzar el río o pasar por sitios demasiado próximos a puentes. No uses el modelo para improvisar un cruce; consulta al COE/GAD sobre una ruta oficial.</p>}
           </section>
-
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-            <div className="flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-wider text-slate-500">Pronóstico consultado</p><h2 className="mt-1 font-display text-xl font-bold">Próximos días</h2></div><CloudRain className="h-6 w-6 text-cyan-700" /></div>
-            <div className="mt-4 space-y-2">
-              {(live ? forecast.days ?? [] : []).map((item) => <div key={item.date} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3 text-sm"><div><p className="font-semibold">{item.label}</p><p className="text-xs text-slate-500">Prob. lluvia {item.probabilityPct}% · humedad de suelo modelada {item.soilMoisturePct}%</p></div><p className="font-display text-lg font-extrabold">{item.precipitationMm} <span className="text-xs font-medium">mm</span></p></div>)}
-              {!live && <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">No se muestran pronósticos guardados como si fueran actuales.</p>}
-            </div>
-            {live && <div className="mt-4 flex items-center gap-2 rounded-lg bg-cyan-50 px-3 py-2 text-xs text-cyan-950"><ShieldCheck className="h-4 w-4 shrink-0" />{earliestRainHour ? `Posible hora de lluvia ≥5 mm: alrededor de las ${earliestRainHour}.` : 'No aparece una hora con lluvia ≥5 mm en el perfil horario consultado.'}</div>}
-          </section>
+          <p className="mt-4 pb-5 text-[10px] leading-5 text-[#78857b]">La señal preventiva usa umbrales de demostración y no es una alerta oficial. Open-Meteo ofrece un pronóstico modelado, no una observación local. Ante una emergencia llama al ECU 911 y sigue las instrucciones de las autoridades.</p>
         </div>
-
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-sm shadow-sm">
-          <div><p className="font-semibold">{live ? 'Pronóstico actualizado desde Open-Meteo' : 'Pronóstico en espera de una consulta en vivo'}</p><p className="mt-1 text-xs text-slate-500">Consulta automática cada 15 minutos mientras esta pantalla está abierta. {checkedAt ? `Última consulta ${formatTime(checkedAt)}.` : 'Aún no se ha confirmado la consulta.'}</p></div>
-          <div className="flex flex-wrap gap-2">
-            {notificationPermission === 'default' && <button onClick={() => void enableBrowserAlerts()} className="rounded-lg border border-cyan-700 px-3 py-2 font-semibold text-cyan-900 hover:bg-cyan-50"><BellRing className="mr-1 inline h-4 w-4" /> Activar alarmas</button>}
-            {notificationPermission === 'granted' && <span className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800"><BellRing className="mr-1 inline h-4 w-4" /> Alarmas activadas</span>}
-            {notificationPermission === 'denied' && <span className="self-center text-xs text-slate-500">Permiso bloqueado en el navegador</span>}
-            {notificationPermission === 'unsupported' && <span className="self-center text-xs text-slate-500">Este navegador no admite alarmas web</span>}
-            <button onClick={() => { setIsRefreshing(true); fetch('/api/weather', { cache: 'no-store' }).then(async (r) => { if (!r.ok) throw new Error(); const d = await r.json() as ForecastPayload; setForecast(d); setCheckedAt(new Date().toISOString()); setRefreshError(false); }).catch(() => setRefreshError(true)).finally(() => setIsRefreshing(false)); }} disabled={isRefreshing} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold hover:bg-slate-50 disabled:opacity-50"><RefreshCw className={`mr-1 inline h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} /> Actualizar</button>
-            <a href="https://servicios.inamhi.gob.ec/alertas/" target="_blank" rel="noreferrer" className="rounded-lg bg-slate-900 px-3 py-2 font-semibold text-white hover:bg-slate-700">Alertas INAMHI <ExternalLink className="ml-1 inline h-3.5 w-3.5" /></a>
-          </div>
-        </section>
-
-        <p className="pb-5 text-xs leading-relaxed text-slate-500">La señal preventiva combina lluvia pronosticada, probabilidad, saturación modelada y máximos horarios con umbrales de demostración, no oficiales. Open-Meteo entrega un pronóstico modelado, no una observación local ni una alerta oficial. Las alarmas web requieren permiso, la pantalla abierta y el navegador activo; no son notificaciones push si cierras la app. Ante emergencia llama al ECU 911 y sigue únicamente las instrucciones de las autoridades.</p>
       </div>
     </main>
   );

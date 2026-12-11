@@ -15,11 +15,6 @@ export function HomeScreen({
             <span className="grid h-11 w-11 place-items-center rounded-2xl bg-[#163d36] text-[#d8efad]"><Waves className="h-6 w-6" /></span>
             <span><span className="block font-display text-sm font-extrabold tracking-[.13em]">ZARACAY</span><span className="block text-[10px] font-semibold tracking-[.19em] text-[#708078]">RESILIENTE</span></span>
           </a>
-          <nav className="hidden items-center gap-8 text-sm font-semibold text-[#596861] md:flex">
-            <a className="transition hover:text-[#163d36]" href="#solucion">La solución</a>
-            <a className="transition hover:text-[#163d36]" href="#herramientas">Herramientas</a>
-            <a className="transition hover:text-[#163d36]" href="#confianza">Confianza y alcance</a>
-          </nav>
           <button onClick={onMonitor} className="rounded-full bg-[#163d36] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#24584d]">Explorar plataforma <ArrowUpRight className="ml-1 inline h-4 w-4" /></button>
         </header>
 

@@ -514,13 +514,6 @@ function SimulatorModule({ onHome }: { onHome: () => void }) {
       data-sound-enabled={soundEnabled ? 'true' : 'false'}
       className="relative w-screen h-screen overflow-hidden bg-slate-900 select-none"
     >
-      <button
-        type="button"
-        onClick={onHome}
-        className="absolute top-3 right-3 z-40 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs font-semibold text-slate-800 shadow hover:bg-white"
-      >
-        Inicio
-      </button>
       <TerrainViewport3D
         terrain={terrain}
         flood={flood}
@@ -575,6 +568,7 @@ function SimulatorModule({ onHome }: { onHome: () => void }) {
       </div>
 
       <FloatingSimHud
+        onHome={onHome}
         conditions={conditions}
         targetScenarioId={targetConditions.scenarioId}
         hydrology={hydrology}
