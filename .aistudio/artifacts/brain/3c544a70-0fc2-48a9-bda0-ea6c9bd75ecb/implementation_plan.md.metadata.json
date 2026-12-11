@@ -1,0 +1,6 @@
+{
+  "summary": "Plan definitivo revisado para una aplicación Android nativa (APK en Kotlin + Jetpack Compose con diseño profesional Material 3 e íconos Material Symbols, sin PWA) para Barrio Zaracay y Río Pove: pre-registro rápido, GPS nativo, mapa offline de zonas críticas y refugios, recepción automática de alertas SMS sin internet vía BroadcastReceiver (con emisión económica desde teléfono puente Android) y Modo Prueba independiente de la ubicación real con 5 escenarios de alertas.",
+  "updatedAt": "2026-12-10T15:37:50.343585005Z",
+  "requestFeedback": true,
+  "userFacing": true
+}
