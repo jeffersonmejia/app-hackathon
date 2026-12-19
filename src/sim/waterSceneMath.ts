@@ -55,7 +55,15 @@ export interface LandmarkStructureSpec {
     | 'tuti_store'
     | 'banco_pacifico'
     | 'botica_sto_domingo'
-    | 'banco_guayaquil';
+    | 'banco_guayaquil'
+    | 'plaza_artista'
+    | 'fybeca_store'
+    | 'digital_photo'
+    | 'comandato_store'
+    | 'plaza_el_colono'
+    | 'zaracay_2_plaza'
+    | 'supermaxi_store'
+    | 'estadio_obando';
 }
 
 export interface MovingRouteSpec {
@@ -70,10 +78,10 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
   {
     id: 'catedral_ascension',
     name: 'Iglesia Matriz / Ascensión del Señor (Parque Zaracay)',
-    lat: -0.25449,
+    lat: -0.25424,
     lon: -79.16964,
-    widthM: 0.94,
-    depthM: 1.18,
+    widthM: 0.90,
+    depthM: 0.96,
     heightM: 1.15,
     roofHex: 0x9ca3af,
     wallHex: 0xdad6ce,
@@ -83,10 +91,10 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
   {
     id: 'banco_pichincha_zaracay',
     name: 'Edificio Banco Pichincha (Parque Zaracay)',
-    lat: -0.25478,
+    lat: -0.25484,
     lon: -79.16964,
     widthM: 0.84,
-    depthM: 0.78,
+    depthM: 0.72,
     heightM: 1.24,
     roofHex: 0xe5e7eb,
     wallHex: 0xf8fafc,
@@ -95,11 +103,11 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
   },
   {
     id: 'comercio_norte_iglesia',
-    name: 'Galería Comercial Calle 3 de Julio',
-    lat: -0.25420,
+    name: 'Galería Comercial Peatonal 3 de Julio',
+    lat: -0.25342,
     lon: -79.16964,
     widthM: 0.84,
-    depthM: 0.76,
+    depthM: 0.74,
     heightM: 0.88,
     roofHex: 0xb8b2a6,
     wallHex: 0xece5d4,
@@ -211,17 +219,17 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
     kind: 'pitched',
   },
   {
-    id: 'coliseo_quito',
-    name: 'Coliseo / Nave Av. Quito',
+    id: 'supermaxi_av_quito',
+    name: 'Supermaxi Santo Domingo (Av. Quito)',
     lat: -0.25252,
     lon: -79.16578,
     widthM: 1.38,
     depthM: 0.92,
-    heightM: 0.85,
-    roofHex: 0x5c665f,
-    wallHex: 0xd0d4cf,
+    heightM: 0.72,
+    roofHex: 0x8b949e,
+    wallHex: 0xf1f5f9,
     yawRad: 0.72,
-    kind: 'pitched',
+    kind: 'supermaxi_store',
   },
   {
     id: 'pabellon_ferial',
@@ -274,6 +282,97 @@ export const ZARACAY_LANDMARKS: LandmarkStructureSpec[] = [
     wallHex: 0xdcd7ca,
     yawRad: -0.04,
     kind: 'terracotta_wing',
+  },
+  {
+    id: 'mirador_plaza_artista',
+    name: 'Mirador Plaza del Artista y Parque Lineal Río Pove',
+    lat: -0.25514,
+    lon: -79.16736,
+    widthM: 0.96,
+    depthM: 0.58,
+    heightM: 0.72,
+    roofHex: 0x334155,
+    wallHex: 0x9c786c,
+    yawRad: 0.30,
+    kind: 'plaza_artista',
+  },
+  {
+    id: 'fybeca_tsachila',
+    name: 'Farmacias Fybeca (Av. Quito y Av. de los Tsáchilas)',
+    lat: -0.25552,
+    lon: -79.16968,
+    widthM: 0.74,
+    depthM: 0.56,
+    heightM: 0.96,
+    roofHex: 0x17387a,
+    wallHex: 0x17387a,
+    yawRad: 0.04,
+    kind: 'fybeca_store',
+  },
+  {
+    id: 'digital_photo_tsachilas',
+    name: 'Digital Photo Express / Konica (Centro Zaracay)',
+    lat: -0.25444,
+    lon: -79.16645,
+    widthM: 0.74,
+    depthM: 0.54,
+    heightM: 0.78,
+    roofHex: 0x1d32a8,
+    wallHex: 0xeef2f6,
+    yawRad: 0.66,
+    kind: 'digital_photo',
+  },
+  {
+    id: 'comandato_av_quito',
+    name: 'Comandato y Moto Power (Av. 29 de Mayo / Av. Quito)',
+    lat: -0.25352,
+    lon: -79.16768,
+    widthM: 0.82,
+    depthM: 0.54,
+    heightM: 0.88,
+    roofHex: 0x15803d,
+    wallHex: 0x15803d,
+    yawRad: 0.03,
+    kind: 'comandato_store',
+  },
+  {
+    id: 'plaza_el_colono',
+    name: 'Plaza El Colono y Espacio Artesanal (Río Pove)',
+    lat: -0.25538,
+    lon: -79.16632,
+    widthM: 0.96,
+    depthM: 0.54,
+    heightM: 0.68,
+    roofHex: 0xf1f5f9,
+    wallHex: 0xd6cfc2,
+    yawRad: 0.28,
+    kind: 'plaza_el_colono',
+  },
+  {
+    id: 'cancha_zaracay_2',
+    name: 'Espacio Abierto y Cancha Comunitaria Zaracay 2',
+    lat: -0.25698,
+    lon: -79.16435,
+    widthM: 1.04,
+    depthM: 0.72,
+    heightM: 0.42,
+    roofHex: 0x2563eb,
+    wallHex: 0xcbd5e1,
+    yawRad: 0.04,
+    kind: 'zaracay_2_plaza',
+  },
+  {
+    id: 'estadio_obando_pacheco',
+    name: 'Estadio Obando y Pacheco',
+    lat: -0.25788,
+    lon: -79.16375,
+    widthM: 1.92,
+    depthM: 1.18,
+    heightM: 0.36,
+    roofHex: 0x2e6f30,
+    wallHex: 0xf8fafc,
+    yawRad: 0.015,
+    kind: 'estadio_obando',
   },
 ];
 
@@ -412,9 +511,9 @@ export function isOpenGreenParkOrPitch(lat: number, lon: number): boolean {
   if (lat > -0.25515 && lat < -0.25390 && lon > -79.16995 && lon < -79.16758) return true;
   // Open athletic field east of Av. Quito
   if (lat > -0.2535 && lat < -0.2521 && lon > -79.1643 && lon < -79.1626) return true;
-  // U.E. Marista Pío XII green soccer field & Estadio southern pitch
+  // U.E. Marista Pío XII green soccer field & Estadio Obando y Pacheco southern pitch
   if (lat > -0.25755 && lat < -0.25645 && lon > -79.16345 && lon < -79.16245) return true;
-  if (lat > -0.25818 && lat < -0.25745 && lon > -79.1651 && lon < -79.1638) return true;
+  if (lat > -0.25818 && lat < -0.25745 && lon > -79.1651 && lon < -79.1628) return true;
   // Redondel de la Pío XII roundabout interior
   if (Math.hypot(lat - -0.25742, lon - -79.16532) < 0.00038) return true;
   return false;
@@ -475,11 +574,11 @@ export function buildUrbanBuildingsList(
  * directly to the hydrological river stage rise.
  */
 export function computeWaterFlowParams(riverRiseM: number): WaterFlowParams {
-  const floodNorm = Math.max(0, Math.min(1, (riverRiseM - 0.4) / 4.8));
+  const floodNorm = Math.max(0, Math.min(1, (riverRiseM - 0.4) / 3.4));
   return {
-    flowSpeed: Number((0.75 + floodNorm * 1.65).toFixed(3)),
-    waveAmp: Number((0.55 + floodNorm * 0.95).toFixed(3)),
-    foamIntensity: Number((0.35 + floodNorm * 0.65).toFixed(3)),
+    flowSpeed: Number((0.78 + floodNorm * 2.18).toFixed(3)),
+    waveAmp: Number((0.55 + floodNorm * 1.65).toFixed(3)),
+    foamIntensity: Number((0.35 + floodNorm * 0.82).toFixed(3)),
     floodNorm: Number(floodNorm.toFixed(3)),
   };
 }

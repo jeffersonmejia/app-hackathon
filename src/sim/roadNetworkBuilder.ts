@@ -424,16 +424,31 @@ export function buildDetailedRoadNetworkGroup(opts: {
     polygonOffsetUnits: -4,
   });
 
-  materials.push(sidewalkMat, avenidaMat, calleMat, intersectionMat, zebraMat);
+  const peatonalAdoquinMat = new THREE.MeshStandardMaterial({
+    color: 0xb7afa4,
+    map: textures.terracottaPaver,
+    normalMap: textures.concreteNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughness: 0.94,
+    metalness: 0.0,
+    envMapIntensity: 0.16,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  materials.push(sidewalkMat, avenidaMat, calleMat, peatonalAdoquinMat, intersectionMat, zebraMat);
 
   const lampAnchors: Array<{ x: number; y: number; z: number; yaw: number }> = [];
 
   for (const seg of streets) {
     const worldPts = seg.points.map(([lat, lon]) => projectLatLon(lat, lon));
     const isAvenida = seg.kind === 'avenida';
+    const isPeatonal3Julio = seg.id === 'peatonal_3_de_julio';
     const isBridgeRoad =
       seg.id === 'av_rio_toachi' || seg.id === 'av_calazacon' || seg.id === 'calle_chiguilpe';
-    const roadHalfW = isAvenida ? 0.34 : 0.22;
+    const roadHalfW = isAvenida ? 0.34 : isPeatonal3Julio ? 0.25 : 0.22;
     const walkHalfW = roadHalfW + (isAvenida ? 0.12 : 0.08);
 
     // Bridge approach streets smoothly blend to the exact bridge expansion-joint height
@@ -468,20 +483,23 @@ export function buildDetailedRoadNetworkGroup(opts: {
       group.add(walkMesh);
     }
 
-    // 2. Crisp textured asphalt road surface ribbon
+    // 2. Crisp textured asphalt (or interlocking adoquines for Peatonal 3 de Julio) road surface ribbon
     const roadData = buildTerrainRibbonData(
       worldPts,
       roadHalfW,
       surfaceSampler,
       0.056,
       0.22,
-      isAvenida ? 0.52 : 0.65,
+      isPeatonal3Julio ? 1.55 : isAvenida ? 0.52 : 0.65,
       skipBridgeDeck,
     );
     if (roadData.vertexCount > 0 && roadData.indices.length > 0) {
       const roadGeo = createBufferGeometryFromRibbon(roadData);
       geometries.push(roadGeo);
-      const roadMesh = new THREE.Mesh(roadGeo, isAvenida ? avenidaMat : calleMat);
+      const roadMesh = new THREE.Mesh(
+        roadGeo,
+        isPeatonal3Julio ? peatonalAdoquinMat : isAvenida ? avenidaMat : calleMat,
+      );
       roadMesh.receiveShadow = true;
       group.add(roadMesh);
     }

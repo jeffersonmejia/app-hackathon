@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
-  CalendarDays,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,49 +11,97 @@ import {
   CloudRain,
   Compass,
   Droplets,
+  ExternalLink,
   Eye,
+  EyeOff,
   FileText,
+  Globe,
+  Hammer,
   Info,
   Landmark,
   MapPin,
-  Menu,
   Moon,
+  Mountain,
   Navigation,
   Play,
   RotateCcw,
   Route,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Sun,
   Volume2,
   VolumeX,
   Waves,
-  Wind,
+  Wrench,
 } from 'lucide-react';
-import { LiveCurrentWeather, WeatherDayForecast } from '../data/santoDomingoData';
+import {
+  LiveCurrentWeather,
+  WeatherDayForecast,
+  getEcuadorLocalHour,
+} from '../data/santoDomingoData';
 import {
   HydrologySummary,
-  SCENARIO_PRESETS,
   ScenarioId,
   SimulationConditions,
 } from '../sim/inamhi';
 import { FloodSimulationResult } from '../sim/hydrology';
 import { EvacuationRouteResult } from '../sim/routing';
 import { CameraPresetId } from './TerrainViewport3D';
+import { ContainmentStage } from '../sim/poveContainmentBuilder';
+import {
+  MaterialOrigin,
+  REPAIR_MATERIALS,
+  STRUCTURAL_TEST_SPECS,
+  SocavonRecord,
+  StructuralEvaluationResult,
+  StructuralTestId,
+} from '../data/socavonesAndMaterials';
 
-export type ActiveModalId = 'clima' | 'plan' | 'info' | 'prevencion' | null;
+export type ActiveModalId = 'clima' | 'plan' | 'info' | null;
+type DockTabId = 'simular' | 'obras' | 'socavones' | 'ruta';
 
 const CAMERA_OPTIONS: { id: CameraPresetId; label: string; Icon: typeof Eye }[] = [
+  { id: 'rio_pove', label: 'Río Pove', Icon: Waves },
   { id: 'panoramica', label: 'Panorámica', Icon: Eye },
-  { id: 'zaracay', label: 'Zaracay', Icon: Landmark },
+  { id: 'zaracay', label: 'Parque Zaracay', Icon: Landmark },
   { id: 'municipio', label: 'Municipio', Icon: Building2 },
-  { id: 'puente', label: 'Puente', Icon: Navigation },
-  { id: 'cenital', label: 'Cenital', Icon: Compass },
+  { id: 'puente', label: 'Puente Toachi', Icon: Navigation },
+  { id: 'contencion', label: 'Contención 3D', Icon: ShieldCheck },
+  { id: 'desague', label: 'Desagües', Icon: Droplets },
+  { id: 'parque_inundable', label: 'Parque Inundable', Icon: Waves },
+  { id: 'sensores', label: 'Sensores SIATA', Icon: Compass },
+  { id: 'cenital', label: 'Vista Cenital', Icon: Mountain },
 ];
 
+const CONTAINMENT_STAGE_LABELS: Array<{ stage: ContainmentStage; label: string }> = [
+  { stage: 0, label: '0' },
+  { stage: 1, label: '1' },
+  { stage: 2, label: '2' },
+  { stage: 3, label: '3' },
+  { stage: 4, label: '4' },
+  { stage: 5, label: '5' },
+];
+
+const CONTAINMENT_STAGE_DESC: Record<ContainmentStage, string> = {
+  0: 'Sin obra instalada',
+  1: 'Geotextil y Colchón Reno en pie de talud',
+  2: 'Gaviones PVC escalonados (2 niveles)',
+  3: 'Cabezales, clapetas antirreflujo y zanjas permeables',
+  4: 'Parque inundable y terrazas verdes',
+  5: 'Sensores ultrasónicos y sirenas SIATA',
+};
+
+function formatHourClock(hourFloat: number): string {
+  const normalized = ((hourFloat % 24) + 24) % 24;
+  const h = Math.floor(normalized);
+  const m = Math.round((normalized - h) * 60) % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 interface FloatingSimHudProps {
-  onHome: () => void;
   conditions: SimulationConditions;
   targetScenarioId: ScenarioId;
   hydrology: HydrologySummary;
@@ -77,23 +124,38 @@ interface FloatingSimHudProps {
   onToggleSound: () => void;
   onToggleAutoTour: () => void;
   onSelectCameraPreset: (preset: CameraPresetId) => void;
+  onOpenBomboliView?: () => void;
   onSelectScenario: (id: Exclude<ScenarioId, 'inamhi_vivo'>) => void;
   onSelectWeatherDay: (dayIdx: number) => void;
   onUpdateConditions: (patch: Partial<SimulationConditions>) => void;
   onResetDefaultPoint: () => void;
   onOpenModal: (modal: Exclude<ActiveModalId, null>) => void;
+  onOpenAndroidApp: () => void;
   onGenerateAndOpenPlan: () => void;
+  autoShowcaseActive?: boolean;
+  onToggleAutoShowcase?: () => void;
+  containmentStage?: ContainmentStage;
+  onSelectContainmentStage?: (stage: ContainmentStage) => void;
+  manualHour: number | null;
+  onChangeManualHour: (hour: number | null) => void;
+  structureTestMode: StructuralTestId;
+  structuralEval: StructuralEvaluationResult;
+  onSelectStructureTest: (mode: StructuralTestId) => void;
+  socavones: SocavonRecord[];
+  repairedSocavonIds: string[];
+  showSocavones: boolean;
+  onToggleShowSocavones: () => void;
+  onToggleRepairSocavon: (id: string) => void;
+  onFocusSocavon: (socavon: SocavonRecord) => void;
 }
 
 export function FloatingSimHud({
-  onHome,
   conditions,
   targetScenarioId,
   hydrology,
   flood,
   weatherDays,
   liveWeather = null,
-  useLiveWeatherAtmo = false,
   selectedWeatherDayIdx,
   isDefaultPoint,
   selectedPoint,
@@ -109,474 +171,957 @@ export function FloatingSimHud({
   onToggleSound,
   onToggleAutoTour,
   onSelectCameraPreset,
+  onOpenBomboliView,
   onSelectScenario,
   onSelectWeatherDay,
   onUpdateConditions,
   onResetDefaultPoint,
   onOpenModal,
+  onOpenAndroidApp,
   onGenerateAndOpenPlan,
+  autoShowcaseActive = false,
+  onToggleAutoShowcase,
+  containmentStage = 0,
+  onSelectContainmentStage,
+  manualHour,
+  onChangeManualHour,
+  structureTestMode,
+  structuralEval,
+  onSelectStructureTest,
+  socavones,
+  repairedSocavonIds,
+  showSocavones,
+  onToggleShowSocavones,
+  onToggleRepairSocavon,
+  onFocusSocavon,
 }: FloatingSimHudProps) {
-  const displayRainMm = Math.round(conditions.rain24hMm);
-  const isRaining = conditions.rain24hMm > 10;
-  const [openMenu, setOpenMenu] = useState<'vistas' | 'menu' | null>(null);
-  const topRightRef = useRef<HTMLDivElement | null>(null);
+  const [islandExpanded, setIslandExpanded] = useState(false);
+  const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
+  const [dockTab, setDockTab] = useState<DockTabId>('simular');
+  const [socavonSubTab, setSocavonSubTab] = useState<'puntos' | 'materiales'>('puntos');
+  const [selectedSocavonId, setSelectedSocavonId] = useState<string>(socavones[0]?.id ?? '');
+  const [materialOriginFilter, setMaterialOriginFilter] = useState<MaterialOrigin>('local');
+  const [filterBySocavon, setFilterBySocavon] = useState(false);
+
+  const islandRef = useRef<HTMLDivElement | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const openIsland = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setIslandExpanded(true);
+  };
+
+  const scheduleCloseIsland = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setIslandExpanded(false);
+      setCameraMenuOpen(false);
+    }, 180);
+  };
 
   useEffect(() => {
-    if (!openMenu) return;
-    const handlePointerDown = (ev: MouseEvent) => {
-      if (topRightRef.current && !topRightRef.current.contains(ev.target as Node)) {
-        setOpenMenu(null);
+    const onDocPointerDown = (ev: PointerEvent) => {
+      if (islandRef.current && !islandRef.current.contains(ev.target as Node)) {
+        setCameraMenuOpen(false);
+        setIslandExpanded(false);
       }
     };
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setOpenMenu(null);
-      }
-    };
-    window.addEventListener('mousedown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', onDocPointerDown);
     return () => {
-      window.removeEventListener('mousedown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', onDocPointerDown);
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
+      }
     };
-  }, [openMenu]);
+  }, []);
 
-  const activeCamera =
-    CAMERA_OPTIONS.find((opt) => opt.id === cameraPreset) ?? CAMERA_OPTIONS[0];
-  const ActiveCameraIcon = activeCamera.Icon;
+  const activeHour =
+    manualHour !== null
+      ? manualHour
+      : (liveWeather?.localHour ?? getEcuadorLocalHour(new Date()));
+
+  const selectedSocavon = useMemo(
+    () => socavones.find((s) => s.id === selectedSocavonId) ?? socavones[0] ?? null,
+    [socavones, selectedSocavonId],
+  );
+
+  const visibleMaterials = useMemo(() => {
+    const byOrigin = REPAIR_MATERIALS.filter((m) => m.origin === materialOriginFilter);
+    if (!filterBySocavon || !selectedSocavon) return byOrigin;
+    const filtered = byOrigin.filter((m) =>
+      selectedSocavon.recommendedMaterialIds.includes(m.id),
+    );
+    return filtered.length > 0 ? filtered : byOrigin;
+  }, [materialOriginFilter, filterBySocavon, selectedSocavon]);
+
+  const activeSocavonesCount = socavones.length - repairedSocavonIds.length;
+  const activeCameraLabel =
+    CAMERA_OPTIONS.find((c) => c.id === cameraPreset)?.label ?? 'Vistas';
+
+  const statusTone =
+    structuralEval.status === 'falla'
+      ? 'text-rose-700 bg-rose-50 border-rose-200'
+      : structuralEval.status === 'fisurado'
+        ? 'text-amber-800 bg-amber-50 border-amber-200'
+        : 'text-emerald-800 bg-emerald-50 border-emerald-200';
+
+  const riskTone =
+    hydrology.inamhi.level === 'critico' || hydrology.inamhi.level === 'muy_alto'
+      ? 'text-rose-700'
+      : hydrology.inamhi.level === 'alto'
+        ? 'text-amber-700'
+        : 'text-emerald-700';
 
   return (
     <>
-      {/* Minimal Top Floating Bar (zero backdrop-blur over WebGL, maximized 3D view) */}
-      <header className="pointer-events-none absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-2">
-          <button type="button" onClick={onHome} aria-label="Volver a la página principal" className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-[#f7f8f5] px-2.5 py-1.5 text-left shadow-sm transition hover:shadow-md">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[15px] bg-[#163d36] text-[#d8efad]">
-              <Waves className="h-6 w-6" aria-hidden="true" />
-            </span>
-            <span className="pr-2 leading-none">
-              <span className="block font-display text-sm font-extrabold tracking-[.12em] text-[#17251f]">ZARACAY</span>
-              <span className="mt-1.5 block text-[10px] font-semibold tracking-[.2em] text-[#708078]">RESILIENTE</span>
-            </span>
-          </button>
-          <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 text-[11px] font-mono-tabular text-slate-700 shadow-sm sm:flex">
-            <span className="inline-flex items-center gap-1 font-sans font-semibold text-slate-800" title={useLiveWeatherAtmo && liveWeather ? `${liveWeather.weatherLabel} · Viento ${Math.round(liveWeather.windSpeedKmh)} km/h` : undefined}>
-              {isRaining ? <CloudRain className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" /> : useLiveWeatherAtmo && liveWeather && !liveWeather.isDay ? <Moon className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" /> : useLiveWeatherAtmo && liveWeather && liveWeather.cloudCoverPct >= 60 ? <Cloud className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Sun className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />}
-              {useLiveWeatherAtmo && liveWeather ? `${Math.round(liveWeather.temperatureC)}°C · ${displayRainMm} mm` : `${displayRainMm} mm`}
-            </span>
-            {useLiveWeatherAtmo && liveWeather && <span className="hidden 2xl:inline-flex items-center gap-1 font-medium text-slate-600" title={liveWeather.weatherLabel}><Wind className="h-3 w-3 text-slate-400" aria-hidden="true" />{Math.round(liveWeather.windSpeedKmh)} km/h</span>}
-            <span className="inline-flex items-center gap-1 font-semibold text-blue-700"><Droplets className="h-3 w-3" aria-hidden="true" />Tirante aprox. {hydrology.riverRiseM.toFixed(2)} m</span>
-          </div>
-        </div>
-        {/* Floating Auto-Tour Landmark Caption (only visible while guided tour is running) */}
-        {autoTourActive && tourStopInfo && (
+      {/* TOP DYNAMIC ISLAND: Pure black capsule expanding smoothly on hover — zero duplication with bottom Controles */}
+      <header className="pointer-events-none fixed top-3 inset-x-0 z-30 flex flex-col items-center px-3">
+        <div
+          ref={islandRef}
+          onMouseEnter={openIsland}
+          onMouseLeave={scheduleCloseIsland}
+          className="pointer-events-auto relative flex flex-col items-center"
+        >
           <div
-            data-testid="tour-caption"
-            className="hidden md:flex pointer-events-auto items-center gap-2 px-3 py-1.5 bg-slate-900/95 text-white border border-slate-700 rounded-xl shadow-md"
+            onClick={() => setIslandExpanded((v) => !v)}
+            className={`flex items-center bg-[#090B10] text-white border border-white/12 rounded-full shadow-[0_14px_34px_-8px_rgba(0,0,0,0.62)] transition-all duration-300 ease-out cursor-pointer ${
+              islandExpanded ? 'px-3.5 py-1.5 gap-2' : 'px-4 py-1.5 gap-2'
+            }`}
           >
-            <Navigation className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-            <div className="leading-tight">
-              <p className="text-xs font-semibold text-white whitespace-nowrap">
-                {tourStopInfo.label}
-              </p>
-              <p className="text-[10px] text-slate-300 whitespace-nowrap max-w-[260px] truncate">
-                {tourStopInfo.subtitle}
-              </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[12.5px] font-semibold tracking-tight text-white whitespace-nowrap">
+                Barrio Zaracay
+              </span>
+              <span className="text-white/35 text-[11px]" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-[11.5px] text-white/75 whitespace-nowrap">Río Pove</span>
             </div>
-          </div>
-        )}
 
-        {/* Clean top-right cluster: Auto Tour + Vistas dropdown + Sonido + Menú */}
-        <div ref={topRightRef} className="pointer-events-auto relative flex items-center">
-          <div className="inline-flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-xl shadow-sm">
-            {/* Automatic Guided Tour toggle starting at Edificio Municipal */}
-            <button
-              type="button"
-              onClick={() => {
-                onToggleAutoTour();
-                setOpenMenu(null);
-              }}
-              aria-pressed={autoTourActive}
-              aria-label={autoTourActive ? 'Detener recorrido automático' : 'Iniciar recorrido automático'}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                autoTourActive
-                  ? 'bg-blue-700 text-white hover:bg-blue-800'
-                  : 'text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              {autoTourActive ? (
-                <Square className="w-3 h-3 fill-current" aria-hidden="true" />
-              ) : (
-                <Play className="w-3 h-3 fill-current text-blue-700" aria-hidden="true" />
-              )}
-              <span>{autoTourActive ? 'Pausar' : 'Tour'}</span>
-            </button>
+            {islandExpanded && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center gap-1 pl-2 ml-1 border-l border-white/15"
+              >
+                {/* Camera Presets */}
+                <button
+                  type="button"
+                  onClick={() => setCameraMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                    cameraMenuOpen
+                      ? 'bg-white text-slate-950'
+                      : 'text-white/85 hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{activeCameraLabel}</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
+                </button>
 
-            <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
-
-            {/* Vistas dropdown trigger */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((cur) => (cur === 'vistas' ? null : 'vistas'))}
-              aria-expanded={openMenu === 'vistas'}
-              aria-haspopup="menu"
-              aria-label="Vistas de cámara"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                openMenu === 'vistas'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <ActiveCameraIcon className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{activeCamera.label}</span>
-              <ChevronDown className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
-            </button>
-
-            <span className="h-4 w-px bg-slate-200" aria-hidden="true" />
-
-            {/* Sound icon toggle */}
-            <button
-              type="button"
-              onClick={onToggleSound}
-              aria-pressed={soundEnabled}
-              aria-label={soundEnabled ? 'Silenciar sonido ambiental' : 'Activar sonido ambiental'}
-              title={soundEnabled ? 'Silenciar sonido ambiental' : 'Activar sonido ambiental'}
-              className={`inline-flex items-center justify-center p-1.5 rounded-lg transition-colors cursor-pointer ${
-                soundEnabled
-                  ? 'bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              {soundEnabled ? (
-                <Volume2 className="w-4 h-4 text-sky-700" aria-hidden="true" />
-              ) : (
-                <VolumeX className="w-4 h-4" aria-hidden="true" />
-              )}
-            </button>
-
-            {/* Menú dropdown trigger */}
-            <button
-              type="button"
-              onClick={() => setOpenMenu((cur) => (cur === 'menu' ? null : 'menu'))}
-              aria-expanded={openMenu === 'menu'}
-              aria-haspopup="menu"
-              aria-label="Abrir menú"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                openMenu === 'menu'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <Menu className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Menú</span>
-            </button>
-          </div>
-
-          {/* Vistas Popover */}
-          {openMenu === 'vistas' && (
-            <div
-              role="menu"
-              aria-label="Vistas de cámara 3D"
-              className="absolute right-0 top-full mt-1.5 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-40"
-            >
-              {CAMERA_OPTIONS.map(({ id, label, Icon }) => {
-                const isActive = cameraPreset === id;
-                return (
+                {/* 5-min Automatic Presentation */}
+                {onToggleAutoShowcase && (
                   <button
-                    key={id}
                     type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onSelectCameraPreset(id);
-                      setOpenMenu(null);
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-slate-900 text-white font-semibold'
-                        : 'text-slate-700 hover:bg-slate-100'
+                    onClick={onToggleAutoShowcase}
+                    title="Presentación automática de 5 minutos"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                      autoShowcaseActive
+                        ? 'bg-sky-500 text-white'
+                        : 'text-white/85 hover:bg-white/12 hover:text-white'
                     }`}
                   >
-                    <span className="inline-flex items-center gap-2">
-                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{label}</span>
+                    {autoShowcaseActive ? (
+                      <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+                    )}
+                    <span className="hidden md:inline">
+                      {autoShowcaseActive ? 'Detener' : 'Presentar'}
                     </span>
-                    {isActive && <Check className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />}
                   </button>
-                );
-              })}
+                )}
+
+                {/* Orbit Auto-Tour */}
+                <button
+                  type="button"
+                  onClick={onToggleAutoTour}
+                  title="Recorrido orbital 3D"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                    autoTourActive
+                      ? 'bg-emerald-500 text-white'
+                      : 'text-white/85 hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden lg:inline">Tour</span>
+                </button>
+
+                {/* Mobile PWA & QR */}
+                <button
+                  type="button"
+                  onClick={onOpenAndroidApp}
+                  title="App móvil ciudadana y QR"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium text-white/85 hover:bg-white/12 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden lg:inline">App</span>
+                </button>
+
+                {/* Sound Toggle */}
+                <button
+                  type="button"
+                  onClick={onToggleSound}
+                  title={soundEnabled ? 'Silenciar audio ambiental' : 'Activar audio ambiental'}
+                  aria-label={soundEnabled ? 'Silenciar audio' : 'Activar audio'}
+                  className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                    soundEnabled
+                      ? 'bg-white/18 text-white'
+                      : 'text-white/75 hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+
+                {/* Guide / Technical Info */}
+                <button
+                  type="button"
+                  onClick={() => onOpenModal('info')}
+                  title="Guía técnica y fuentes"
+                  aria-label="Información técnica"
+                  className="p-1.5 rounded-full text-white/75 hover:bg-white/12 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Info className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Camera Views Popover anchored under Dynamic Island */}
+          {islandExpanded && cameraMenuOpen && (
+            <div
+              onMouseEnter={openIsland}
+              className="mt-2 w-[264px] bg-[#0B0E14]/96 text-white border border-white/12 rounded-2xl p-2 shadow-[0_20px_48px_-10px_rgba(0,0,0,0.68)]"
+            >
+              <div className="px-2 pb-1.5 mb-1 border-b border-white/10 flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-white/55">
+                  Vistas de cámara
+                </span>
+                {onOpenBomboliView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCameraMenuOpen(false);
+                      setIslandExpanded(false);
+                      onOpenBomboliView();
+                    }}
+                    className="text-[10.5px] font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+                  >
+                    Cerro Bombolí
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {CAMERA_OPTIONS.map(({ id, label, Icon }) => {
+                  const active = cameraPreset === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        onSelectCameraPreset(id);
+                        setCameraMenuOpen(false);
+                      }}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11.5px] font-medium text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-950'
+                          : 'text-white/80 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          {/* Herramientas / Menú Popover */}
-          {openMenu === 'menu' && (
-            <div
-              role="menu"
-              aria-label="Herramientas del simulador"
-              className="absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-40 space-y-0.5"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenModal('clima');
-                  setOpenMenu(null);
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-blue-700" aria-hidden="true" />
-                  <span>Clima y parámetros</span>
-                </span>
-                <span className="text-[10px] font-medium text-slate-500">
-                  {hydrology.inamhi.label}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onGenerateAndOpenPlan();
-                  setOpenMenu(null);
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <FileText className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                  <span>{hasPlan ? 'Ver Plan de evacuación' : 'Plan de evacuación'}</span>
-                </span>
-              </button>
-
-              <div className="my-1 border-t border-slate-100" />
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenModal('prevencion');
-                  setOpenMenu(null);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Centro de prevención</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenModal('info');
-                  setOpenMenu(null);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-              >
-                <Info className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                <span>Metodología y fuentes</span>
-              </button>
+          {/* Subtle Auto-Tour Stop Caption */}
+          {autoTourActive && tourStopInfo && !cameraMenuOpen && (
+            <div className="mt-2 px-3.5 py-1.5 rounded-full bg-[#090B10]/90 text-white border border-white/10 text-[11px] flex items-center gap-2 shadow-lg">
+              <span className="font-semibold">{tourStopInfo.label}</span>
+              <span className="text-white/40">·</span>
+              <span className="text-white/75 truncate max-w-[240px]">{tourStopInfo.subtitle}</span>
             </div>
           )}
         </div>
       </header>
 
-      {/* Bottom Collapsible Control Dock inside 3D Simulator */}
-      <div className="pointer-events-none absolute bottom-3 left-3 right-3 z-30 flex flex-col items-center gap-1.5">
-        <button
-          type="button"
-          onClick={onToggleDock}
-          className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1 bg-white/95 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 shadow-sm hover:bg-slate-50 transition-colors cursor-pointer"
-        >
-          {dockExpanded ? (
-            <>
-              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Ocultar controles</span>
-            </>
-          ) : (
-            <>
-              <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Controles</span>
-              <span className="inline-flex items-center gap-1 text-blue-700 font-mono-tabular">
-                <Waves className="w-3 h-3" aria-hidden="true" />
-                {hydrology.riverRiseM.toFixed(2)} m · {flood.floodedPercent.toFixed(1)}% visual
-              </span>
-            </>
-          )}
-        </button>
-
-        {dockExpanded && (
-          <section
-            aria-label="Controles rápidos del simulador 3D"
-            className="pointer-events-auto w-full max-w-5xl bg-white/95 border border-slate-200 rounded-xl shadow-lg p-3 space-y-2.5"
+      {/* BOTTOM-RIGHT UNIFIED WHITE CONTROLES DRAWER (Collapsed by default, compact, well-sectioned) */}
+      <aside
+        aria-label="Controles del simulador"
+        className="pointer-events-none fixed right-4 bottom-4 z-30 flex flex-col items-end"
+      >
+        {!dockExpanded ? (
+          <button
+            type="button"
+            onClick={onToggleDock}
+            aria-expanded={false}
+            className="pointer-events-auto inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-white/95 hover:bg-white text-slate-900 border border-slate-200/90 shadow-[0_14px_32px_-8px_rgba(15,23,42,0.28)] transition-all duration-150 active:scale-[0.98] cursor-pointer"
           >
-            {/* Row 1: Scenarios + Open-Meteo 72h Quick Chips + Real-time Rain Slider */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                {(['normal', 'nino_moderado', 'nino_fuerte'] as const).map((id) => {
-                  const active = targetScenarioId === id;
-                  const Icon =
-                    id === 'normal'
-                      ? Sun
-                      : id === 'nino_moderado'
-                        ? CloudRain
-                        : CloudLightning;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => onSelectScenario(id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Icon
-                        className={`w-3.5 h-3.5 ${
-                          id === 'normal'
-                            ? 'text-amber-500'
-                            : id === 'nino_moderado'
-                              ? 'text-sky-600'
-                              : 'text-rose-600'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span>{SCENARIO_PRESETS[id].shortLabel}</span>
-                    </button>
-                  );
-                })}
+            <SlidersHorizontal className="w-4 h-4 text-slate-700" aria-hidden="true" />
+            <span className="text-[12.5px] font-semibold tracking-tight">Controles</span>
+            <span className="text-[11px] font-mono text-slate-500 border-l border-slate-200 pl-2">
+              +{hydrology.riverRiseM.toFixed(1)}m · {formatHourClock(activeHour)}
+            </span>
+            <ChevronUp className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+          </button>
+        ) : (
+          <div className="pointer-events-auto w-[min(368px,calc(100vw-2rem))] bg-white/96 text-slate-900 border border-slate-200/90 rounded-2xl shadow-[0_22px_54px_-14px_rgba(15,23,42,0.34)] overflow-hidden flex flex-col">
+            {/* Compact Header */}
+            <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[12.5px] font-semibold text-slate-900">Controles</span>
+                <span className="text-[11px] text-slate-400">·</span>
+                <span className={`text-[11px] font-semibold truncate ${riskTone}`}>
+                  {hydrology.inamhi.label}
+                </span>
               </div>
+              <button
+                type="button"
+                onClick={onToggleDock}
+                aria-label="Contraer controles"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <span>Ocultar</span>
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
 
-              {/* 72h Weather chips */}
-              <div className="inline-flex items-center gap-1.5">
-                {weatherDays.map((day, idx) => {
-                  const isSelected =
-                    selectedWeatherDayIdx === idx && conditions.scenarioId === 'inamhi_vivo';
-                  return (
+            {/* Clean 4-Tab Segmented Bar */}
+            <div
+              role="tablist"
+              aria-label="Secciones de control"
+              className="grid grid-cols-4 gap-1 p-1.5 bg-slate-50/90 border-b border-slate-100"
+            >
+              {(
+                [
+                  { id: 'simular', label: 'Simular', Icon: CloudRain },
+                  { id: 'obras', label: 'Obras', Icon: Hammer },
+                  { id: 'socavones', label: 'Socavones', Icon: Wrench },
+                  { id: 'ruta', label: 'Ruta', Icon: Route },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = dockTab === id;
+                return (
+                  <button
+                    key={id}
+                    role="tab"
+                    aria-selected={active}
+                    type="button"
+                    onClick={() => setDockTab(id)}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-xl text-[11.5px] font-semibold transition-all cursor-pointer ${
+                      active
+                        ? 'bg-white text-slate-950 shadow-sm ring-1 ring-slate-200/80'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Compact Tab Content Area (height-capped so 3D viewport stays dominant) */}
+            <div className="p-3.5 space-y-3 max-h-[min(58vh,410px)] overflow-y-auto">
+              {/* TAB 1: SIMULAR (Escenarios + Lluvia + Hora del Día + 72h) */}
+              {dockTab === 'simular' && (
+                <>
+                  {/* Scenario Selector */}
+                  <section className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-500">Escenario pluvial</span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenModal('clima')}
+                        className="text-[11px] font-medium text-sky-600 hover:text-sky-700 cursor-pointer"
+                      >
+                        Parámetros avanzados
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'normal', label: 'Normal', Icon: Cloud },
+                          { id: 'nino_moderado', label: 'Niño Mod.', Icon: CloudRain },
+                          { id: 'nino_fuerte', label: 'Niño Fuerte', Icon: CloudLightning },
+                        ] as const
+                      ).map(({ id, label, Icon }) => {
+                        const active = targetScenarioId === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => onSelectScenario(id)}
+                            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11.5px] font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Rain 24h Slider + Compact Live Telemetry Row */}
+                  <section className="space-y-1.5 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-semibold text-slate-700">Lluvia acumulada (24 h)</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {Math.round(conditions.rain24hMm)} mm · +{hydrology.riverRiseM.toFixed(2)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Lluvia acumulada en 24 horas"
+                      min={0}
+                      max={135}
+                      step={1}
+                      value={Math.round(conditions.rain24hMm)}
+                      onChange={(e) => onUpdateConditions({ rain24hMm: Number(e.target.value) })}
+                      className="w-full h-1.5 accent-slate-900 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-3 gap-2 text-[10.5px] text-slate-500 pt-0.5">
+                      <div>
+                        Suelo <strong className="text-slate-800">{Math.round(conditions.soilSaturationPct)}%</strong>
+                      </div>
+                      <div className="text-center">
+                        Ductos <strong className="text-slate-800">{Math.round(conditions.culvertBlockagePct)}%</strong>
+                      </div>
+                      <div className="text-right">
+                        Inundado <strong className="text-slate-800">{flood.floodedPercent.toFixed(0)}%</strong>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Hour-of-Day Interactive Selector */}
+                  <section className="space-y-1.5 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-slate-700">
+                        <Clock className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                        <span>Hora del día</span>
+                      </span>
+                      <span className="font-mono text-[11.5px] font-semibold text-slate-900">
+                        {formatHourClock(activeHour)}{' '}
+                        <span className="font-sans text-[10px] font-normal text-slate-500">
+                          {manualHour === null ? 'Ecuador' : 'Manual'}
+                        </span>
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Hora del día en Santo Domingo"
+                      min={0}
+                      max={23.5}
+                      step={0.5}
+                      value={Number((Math.round(activeHour * 2) / 2).toFixed(1))}
+                      onChange={(e) => onChangeManualHour(Number(e.target.value))}
+                      className="w-full h-1.5 accent-slate-900 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-5 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onChangeManualHour(null)}
+                        className={`py-1 rounded-lg border text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                          manualHour === null
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Actual
+                      </button>
+                      {(
+                        [
+                          { h: 6.2, label: '06h', Icon: Sun },
+                          { h: 12.5, label: '12h', Icon: Sun },
+                          { h: 18.0, label: '18h', Icon: Sun },
+                          { h: 21.0, label: '21h', Icon: Moon },
+                        ] as const
+                      ).map(({ h, label }) => {
+                        const active = manualHour !== null && Math.abs(manualHour - h) < 0.6;
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => onChangeManualHour(h)}
+                            className={`py-1 rounded-lg border text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* Compact 72h INAMHI Forecast Strip */}
+                  {weatherDays.length > 0 && (
+                    <section className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Pronóstico 72 h (Santo Domingo)
+                      </span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {weatherDays.slice(0, 3).map((day, idx) => {
+                          const active = selectedWeatherDayIdx === idx;
+                          return (
+                            <button
+                              key={day.date}
+                              type="button"
+                              onClick={() => onSelectWeatherDay(idx)}
+                              className={`px-2 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-slate-50/70 text-slate-700 border-slate-200/80 hover:bg-slate-100'
+                              }`}
+                            >
+                              <div className="text-[10px] opacity-75 truncate">{day.label}</div>
+                              <div className="text-[11.5px] font-mono font-semibold">
+                                {day.precipitationMm.toFixed(0)} mm
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+
+              {/* TAB 2: OBRAS (Simulador estructural real + Contención 3D paso a paso) */}
+              {dockTab === 'obras' && (
+                <>
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Prueba de resistencia en Río Pove
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectCameraPreset('contencion')}
+                        className="text-[11px] font-medium text-sky-600 hover:text-sky-700 cursor-pointer"
+                      >
+                        Enfocar ribera
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1">
+                      {STRUCTURAL_TEST_SPECS.map((spec) => {
+                        const active = structureTestMode === spec.id;
+                        return (
+                          <button
+                            key={spec.id}
+                            type="button"
+                            onClick={() => onSelectStructureTest(spec.id)}
+                            className={`py-1.5 px-1 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {spec.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Structural Evaluation Readout Card */}
+                    <div className={`rounded-xl border p-2.5 space-y-2 ${statusTone}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold">
+                          {structuralEval.status === 'falla' || structuralEval.status === 'fisurado' ? (
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{structuralEval.statusLabel}</span>
+                        </span>
+                        <span className="font-mono text-[11px] font-bold">
+                          FS {structuralEval.safetyFactor.toFixed(2)}
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] leading-snug opacity-90">{structuralEval.summary}</p>
+
+                      <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-current/15 text-[10.5px]">
+                        <div>
+                          <div className="opacity-70">Subpresión</div>
+                          <div className="font-mono font-semibold">{structuralEval.hydrostaticKpa} kPa</div>
+                        </div>
+                        <div>
+                          <div className="opacity-70">Socavación</div>
+                          <div className="font-mono font-semibold">{structuralEval.scourDepthM} m</div>
+                        </div>
+                        <div>
+                          <div className="opacity-70">Crecida neta</div>
+                          <div className="font-mono font-semibold">+{structuralEval.effectiveRiseM} m</div>
+                        </div>
+                      </div>
+
+                      {structureTestMode === 'hormigon_rigido' && targetScenarioId !== 'nino_fuerte' && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectScenario('nino_fuerte')}
+                          className="w-full py-1.5 px-2.5 rounded-lg bg-slate-900 text-white text-[11px] font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          Probar resistencia con El Niño Fuerte
+                        </button>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Progressive 5-Stage 3D Construction Stepper */}
+                  {onSelectContainmentStage && structureTestMode !== 'hormigon_rigido' && (
+                    <section className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-500">
+                          Construcción 3D paso a paso
+                        </span>
+                        <span className="font-mono text-slate-600">Etapa {containmentStage}/5</span>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1">
+                        {CONTAINMENT_STAGE_LABELS.map(({ stage, label }) => {
+                          const active = containmentStage === stage;
+                          return (
+                            <button
+                              key={stage}
+                              type="button"
+                              onClick={() => onSelectContainmentStage(stage)}
+                              className={`py-1.5 rounded-lg border text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        {CONTAINMENT_STAGE_DESC[containmentStage]}
+                      </p>
+                    </section>
+                  )}
+                </>
+              )}
+
+              {/* TAB 3: SOCAVONES (Mapeo real + Reparación + Catálogo Local / Exterior sin saturar) */}
+              {dockTab === 'socavones' && (
+                <>
+                  {/* Clean Sub-Switch preventing vertical overload */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-xl bg-slate-100 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSocavonSubTab('puntos')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                          socavonSubTab === 'puntos'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        Mapeados ({activeSocavonesCount}/{socavones.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSocavonSubTab('materiales')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                          socavonSubTab === 'materiales'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        Materiales y compra
+                      </button>
+                    </div>
+
                     <button
-                      key={day.date}
                       type="button"
-                      onClick={() => onSelectWeatherDay(idx)}
-                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                        isSelected
-                          ? 'border-blue-600 bg-blue-50 text-blue-900 font-semibold'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
-                      }`}
+                      onClick={onToggleShowSocavones}
+                      title={showSocavones ? 'Ocultar socavones en 3D' : 'Mostrar socavones en 3D'}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 text-[10.5px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
-                      <CalendarDays className="w-3 h-3 text-slate-400" aria-hidden="true" />
-                      <span>{day.label.split(' ')[0]}</span>
-                      <span className="font-mono-tabular font-semibold text-blue-700">
-                        {day.precipitationMm.toFixed(0)}mm
+                      {showSocavones ? (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>3D</span>
+                    </button>
+                  </div>
+
+                  {socavonSubTab === 'puntos' ? (
+                    <div className="space-y-2">
+                      <div className="space-y-1">
+                        {socavones.map((soc) => {
+                          const isRepaired = repairedSocavonIds.includes(soc.id);
+                          const isSelected = selectedSocavon?.id === soc.id;
+                          return (
+                            <div
+                              key={soc.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-colors ${
+                                isSelected
+                                  ? 'bg-slate-50 border-slate-300'
+                                  : 'bg-white border-slate-200/80 hover:border-slate-300'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSocavonId(soc.id);
+                                  onFocusSocavon(soc);
+                                }}
+                                className="flex-1 min-w-0 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      isRepaired
+                                        ? 'bg-emerald-500'
+                                        : soc.severity === 'critico'
+                                          ? 'bg-rose-600'
+                                          : 'bg-amber-500'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-[11.5px] font-semibold text-slate-900 truncate">
+                                    {soc.name}
+                                  </span>
+                                </div>
+                                <div className="text-[10.5px] text-slate-500 truncate pl-3">
+                                  {soc.street} · Prof. {soc.depthM} m
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => onToggleRepairSocavon(soc.id)}
+                                className={`shrink-0 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer ${
+                                  isRepaired
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                    : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                                }`}
+                              >
+                                {isRepaired ? 'Reparado' : 'Reparar'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {selectedSocavon && (
+                        <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-800 truncate">
+                              {selectedSocavon.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFilterBySocavon(true);
+                                setSocavonSubTab('materiales');
+                              }}
+                              className="text-[10.5px] font-semibold text-sky-600 hover:text-sky-700 shrink-0 cursor-pointer"
+                            >
+                              Ver materiales →
+                            </button>
+                          </div>
+                          <p className="text-[10.5px] text-slate-600 leading-snug">
+                            {selectedSocavon.cause}
+                          </p>
+                          <div className="text-[10px] text-slate-400">
+                            Fuente: {selectedSocavon.source}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    /* Clean Material Catalog: Local Ecuador vs. International Import */
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setMaterialOriginFilter('local')}
+                          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
+                            materialOriginFilter === 'local'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Local · Ecuador</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMaterialOriginFilter('importado')}
+                          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
+                            materialOriginFilter === 'importado'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Importación · Exterior</span>
+                        </button>
+                      </div>
+
+                      {filterBySocavon && selectedSocavon && (
+                        <div className="flex items-center justify-between text-[10.5px] px-2 py-1 rounded-lg bg-sky-50 text-sky-800 border border-sky-200/70">
+                          <span className="truncate">
+                            Recomendados para: <strong>{selectedSocavon.name}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFilterBySocavon(false)}
+                            className="font-semibold underline ml-2 shrink-0 cursor-pointer"
+                          >
+                            Ver todos
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        {visibleMaterials.map((mat) => (
+                          <div
+                            key={mat.id}
+                            className="rounded-xl border border-slate-200/90 bg-white p-2.5 space-y-1"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-[11.5px] font-semibold text-slate-900 leading-tight">
+                                  {mat.name}
+                                </div>
+                                <div className="text-[10.5px] text-slate-500">
+                                  {mat.supplier} · {mat.country}
+                                </div>
+                              </div>
+                              <a
+                                href={mat.websiteUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10.5px] font-semibold transition-colors"
+                              >
+                                <span>Comprar</span>
+                                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                              </a>
+                            </div>
+
+                            <p className="text-[10.5px] text-slate-600 leading-snug">{mat.useCase}</p>
+
+                            <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+                              <span>
+                                {mat.unitCostLabel} · {mat.leadTimeLabel}
+                              </span>
+                              <span className="font-mono text-slate-500">{mat.websiteLabel}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* TAB 4: RUTA (Evacuación peatonal sin cruzar el Río Pove) */}
+              {dockTab === 'ruta' && (
+                <section className="space-y-2.5">
+                  <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-semibold text-slate-900 truncate">
+                        {selectedPoint.label}
+                      </span>
+                      <span
+                        className={`text-[10.5px] font-semibold shrink-0 ${
+                          route.isStartFlooded ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {route.isStartFlooded ? 'Zona inundada' : 'Zona seca'}
+                      </span>
+                    </div>
+
+                    {route.targetShelter ? (
+                      <div className="text-[11px] text-slate-600 space-y-0.5">
+                        <div>
+                          Refugio seguro:{' '}
+                          <strong className="text-slate-900">{route.targetShelter.name}</strong>
+                        </div>
+                        <div className="text-[10.5px] text-slate-500">
+                          {route.distanceM} m · {route.walkMinutes} min caminando (mismo margen)
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                        <span>Haz clic en cualquier calle del mapa 3D para trazar tu ruta.</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (hasPlan ? onOpenModal('plan') : onGenerateAndOpenPlan())}
+                      disabled={isGenerating}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-[11.5px] font-semibold transition-colors cursor-pointer"
+                    >
+                      {hasPlan ? (
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isGenerating
+                          ? 'Generando plan...'
+                          : hasPlan
+                            ? 'Ver Plan de Evacuación'
+                            : 'Generar Plan de Evacuación'}
                       </span>
                     </button>
-                  );
-                })}
-              </div>
 
-              {/* Quick real-time rain slider */}
-              <div className="flex items-center gap-2 min-w-[180px] flex-1 max-w-[235px]">
-                <label
-                  htmlFor="dock-rain-slider"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 whitespace-nowrap"
-                >
-                  <Droplets className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-                  <span>Lluvia</span>
-                </label>
-                <input
-                  id="dock-rain-slider"
-                  type="range"
-                  min={0}
-                  max={120}
-                  step={1}
-                  value={displayRainMm}
-                  onChange={(e) =>
-                    onUpdateConditions({
-                      scenarioId: 'inamhi_vivo',
-                      rain24hMm: Number(e.target.value),
-                    })
-                  }
-                  className="w-full accent-blue-700 cursor-pointer"
-                />
-                <span className="text-xs font-mono-tabular font-semibold text-slate-900 w-12 text-right">
-                  {displayRainMm}mm
-                </span>
-              </div>
+                    {!isDefaultPoint && (
+                      <button
+                        type="button"
+                        onClick={onResetDefaultPoint}
+                        title="Volver al punto base de Barrio Zaracay"
+                        className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
             </div>
-
-            {/* Row 2: Selected Point Telemetry + Legend + Primary Plan CTA */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 text-xs">
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                <span className="inline-flex items-center gap-1 font-semibold text-slate-900 truncate max-w-[230px]">
-                  <MapPin className="w-3.5 h-3.5 text-blue-700 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{selectedPoint.label}</span>
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold font-mono-tabular ${
-                    route.isStartFlooded
-                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  }`}
-                >
-                  {route.isStartFlooded ? (
-                    <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                  ) : (
-                    <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  {route.isStartFlooded
-                    ? `Agua modelada ${route.startDepthM.toFixed(2)} m`
-                    : 'Sin agua modelada'}
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-slate-600 truncate">
-                  <Route className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
-                  <strong className="text-slate-900">{route.targetShelter?.name ?? 'Ruta no verificada'}</strong>
-                  {route.targetShelter && <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-500">
-                    <span>({route.distanceM} m,</span>
-                    <Clock className="w-3 h-3" aria-hidden="true" />
-                    <span>{route.walkMinutes} min)</span>
-                  </span>}
-                </span>
-                {!isDefaultPoint && (
-                  <button
-                    type="button"
-                    onClick={onResetDefaultPoint}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                    <span>Ribera</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-3 ml-auto">
-                <div className="hidden lg:flex items-center gap-3 text-[11px] text-slate-600">
-                  <span className="inline-flex items-center gap-1">
-                    <Waves className="w-3 h-3 text-teal-700" aria-hidden="true" />
-                    <span>Río Pove</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Building2 className="w-3 h-3 text-rose-600" aria-hidden="true" />
-                    <span>Afectados</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Navigation className="w-3 h-3 text-emerald-600" aria-hidden="true" />
-                    <span>{route.targetShelter ? 'Ruta candidata' : 'Sin ruta verificada'}</span>
-                  </span>
-                  <span className="text-amber-800">Marcadores ámbar: sitios candidatos, no refugios confirmados</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onGenerateAndOpenPlan}
-                  disabled={isGenerating}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{isGenerating ? 'Calculando plan...' : 'Generar Plan'}</span>
-                </button>
-              </div>
-            </div>
-          </section>
+          </div>
         )}
-      </div>
+      </aside>
     </>
   );
 }

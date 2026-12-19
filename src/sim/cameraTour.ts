@@ -43,29 +43,56 @@ export const AUTO_TOUR_STOPS: CameraTourStop[] = [
   },
   {
     id: 'zaracay',
-    label: 'Parque Zaracay e Iglesia Matriz',
-    subtitle: 'Monumento a Joaquín Zaracay, pérgola y Banco Pichincha',
-    pos: [-10.25, 5.85, -0.25],
-    target: [-13.45, 4.05, -0.88],
+    label: 'Parque Zaracay y Paseo de las Banderas',
+    subtitle: 'Fuente escalonada con chorros, Monumento a Joaquín Zaracay, Iglesia Matriz y Peatonal 3 de Julio',
+    pos: [-10.05, 5.75, -0.35],
+    target: [-13.25, 4.05, -0.88],
     dwellSec: 4.5,
     travelSec: 3.6,
   },
   {
-    id: 'av_quito',
-    label: 'Corredor Comercial Av. Quito',
-    subtitle: 'Banco del Pacífico, buses Ejecutrans y semáforos inteligentes',
-    pos: [-6.4, 7.2, 4.8],
-    target: [-5.8, 3.3, -1.8],
-    dwellSec: 4.0,
+    id: 'puente_galapagos',
+    label: 'Puente Av. Galápagos, Plaza El Colono y Mirador',
+    subtitle: 'Cajón de hormigón sobre Río Pove, Espacio Artesanal El Colono y Plaza del Artista',
+    pos: [-4.6, 5.1, 9.6],
+    target: [-4.8, 1.85, 3.3],
+    dwellSec: 4.6,
     travelSec: 3.6,
+  },
+  {
+    id: 'zaracay_5_ribera',
+    label: 'Barrio Zaracay 5 y Sendero Ecológico Río Pove',
+    subtitle: 'Pasarela elevada de madera y bambú, viviendas en talud y cancha comunitaria Zaracay 2',
+    pos: [-2.2, 5.4, 11.4],
+    target: [-1.8, 1.75, 5.1],
+    dwellSec: 4.4,
+    travelSec: 3.6,
+  },
+  {
+    id: 'av_quito',
+    label: 'Corredor Comercial Av. Quito y Supermaxi',
+    subtitle: 'Supermaxi Santo Domingo, Fybeca, Comandato, Banco del Pacífico y buses Ejecutrans',
+    pos: [-5.6, 7.2, 1.2],
+    target: [-2.6, 3.1, -6.2],
+    dwellSec: 4.2,
+    travelSec: 3.6,
+  },
+  {
+    id: 'estadio_marista',
+    label: 'Estadio Obando y Pacheco y U.E. Marista Pío XII',
+    subtitle: 'Graderíos rojo y blanco, cancha cubierta abovedada Marista y zona segura sur',
+    pos: [5.4, 6.4, 15.2],
+    target: [7.8, 2.2, 9.8],
+    dwellSec: 4.4,
+    travelSec: 3.8,
   },
   {
     id: 'puente_toachi',
     label: 'Puente Av. Río Toachi y Ribera',
-    subtitle: 'Puente vehicular, Caminería Ecológica y Grand Hotel',
+    subtitle: 'Puente vehicular, Sendero Ecológico Río Pove y Grand Hotel Santo Domingo',
     pos: [2.4, 6.6, 10.1],
     target: [0.3, 1.85, 0.85],
-    dwellSec: 4.8,
+    dwellSec: 4.5,
     travelSec: 3.8,
   },
   {
@@ -74,7 +101,7 @@ export const AUTO_TOUR_STOPS: CameraTourStop[] = [
     subtitle: 'Cauce principal, Barrio Zaracay Sur y Tienda TuTi',
     pos: [12.4, 7.9, 9.6],
     target: [10.6, 2.4, -1.2],
-    dwellSec: 4.4,
+    dwellSec: 4.2,
     travelSec: 4.0,
   },
   {
@@ -87,6 +114,65 @@ export const AUTO_TOUR_STOPS: CameraTourStop[] = [
     travelSec: 4.2,
   },
 ];
+
+/**
+ * Cinematic Cerro Bombolí (-0.24672, -79.19203 | 620 msnm) -> Barrio Zaracay (550 msnm)
+ * intro camera poses and 3.2-second cubic fly-over curve (heading 106° ESE).
+ */
+export const BOMBOLI_FLYOVER_DURATION_SEC = 3.2;
+
+export const BOMBOLI_INTRO_POSE = {
+  pos: [-78.5, 20.5, -23.5] as readonly [number, number, number],
+  target: [-28.0, 5.5, -8.5] as readonly [number, number, number],
+};
+
+export const ZARACAY_LANDING_POSE = {
+  pos: [0.0, 14.5, 22.2] as readonly [number, number, number],
+  target: [0.0, 1.4, -0.5] as readonly [number, number, number],
+};
+
+export function easeInOutCubic(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+/**
+ * Evaluates the 3.2s sweeping fly-over descending from Cerro Bombolí (620 msnm)
+ * along azimuth 106.8° ESE over urban Santo Domingo & Av. Quito to the oblique landing angle
+ * over Barrio Zaracay (~42° pitch). Pure position/target interpolation for 60 FPS.
+ */
+export function evaluateBomboliFlyoverPose(rawProgress: number): {
+  pos: Vec3Tuple;
+  target: Vec3Tuple;
+  done: boolean;
+} {
+  const clamped = Math.max(0, Math.min(1, rawProgress));
+  const e = easeInOutCubic(clamped);
+
+  const p0 = BOMBOLI_INTRO_POSE.pos;
+  const p2 = ZARACAY_LANDING_POSE.pos;
+  // Midpoint control point sweeping across Av. Quito & the Santo Domingo urban plain along 106.8° ESE
+  const p1x = -34.0;
+  const p1y = 22.5;
+  const p1z = 6.5;
+
+  const omt = 1 - e;
+  const pos: Vec3Tuple = {
+    x: omt * omt * p0[0] + 2 * omt * e * p1x + e * e * p2[0],
+    y: omt * omt * p0[1] + 2 * omt * e * p1y + e * e * p2[1],
+    z: omt * omt * p0[2] + 2 * omt * e * p1z + e * e * p2[2],
+  };
+
+  const t0 = BOMBOLI_INTRO_POSE.target;
+  const t2 = ZARACAY_LANDING_POSE.target;
+  const target: Vec3Tuple = {
+    x: t0[0] + (t2[0] - t0[0]) * e,
+    y: t0[1] + (t2[1] - t0[1]) * e,
+    z: t0[2] + (t2[2] - t0[2]) * e,
+  };
+
+  return { pos, target, done: clamped >= 1 };
+}
 
 /**
  * C²-continuous Ken Perlin smootherstep curve (0 velocity & 0 acceleration at both ends)

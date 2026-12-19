@@ -8,7 +8,6 @@ import {
   STREET_SEGMENTS,
 } from '../data/santoDomingoData';
 import { SCENARIO_PRESETS, computeHydrologySummary } from './inamhi';
-import type { HydraulicGeometry } from './inamhi';
 
 export const GRID_ROWS = 48;
 export const GRID_COLS = 48;
@@ -34,30 +33,6 @@ export interface FloodSimulationResult {
   totalLandCells: number;
   floodedPercent: number;
   maxDepthM: number;
-}
-
-/** Geometry derived from the modeled corridor; this is not the full upstream watershed. */
-export function estimateHydraulicGeometry(terrain: TerrainModel): HydraulicGeometry {
-  const midLat = ((terrain.bounds.latMin + terrain.bounds.latMax) / 2) * Math.PI / 180;
-  const northSouthM = (terrain.bounds.latMax - terrain.bounds.latMin) * 111_320;
-  const eastWestM = (terrain.bounds.lonMax - terrain.bounds.lonMin) * 111_320 * Math.cos(midLat);
-  let channelLengthM = 0;
-  for (let i = 1; i < RIO_POVE_WAYPOINTS.length; i++) {
-    const [lat1, lon1] = RIO_POVE_WAYPOINTS[i - 1];
-    const [lat2, lon2] = RIO_POVE_WAYPOINTS[i];
-    const dy = (lat2 - lat1) * 111_320;
-    const dx = (lon2 - lon1) * 111_320 * Math.cos(midLat);
-    channelLengthM += Math.hypot(dx, dy);
-  }
-  const bedDrop = Math.abs(terrain.colBed[0] - terrain.colBed[terrain.cols - 1]);
-  const channelSlope = Math.max(0.001, Math.min(0.05, bedDrop / Math.max(1, channelLengthM)));
-  return {
-    drainageAreaM2: northSouthM * eastWestM,
-    channelLengthM: Math.max(1, channelLengthM),
-    channelSlope,
-    // The DEM-derived channel bed has no surveyed cross-section; width remains an assumption.
-    channelBottomWidthM: 12,
-  };
 }
 
 export function latLonToGrid(
@@ -247,8 +222,8 @@ export function buildSantoDomingoTerrain(
 }
 
 /**
- * Connected static-water envelope seeded by Río Pove. Water surface follows the
- * interpolated channel-bed profile; no per-cell attenuation is invented.
+ * Connected BFS flood-fill from Río Pove channel seed cells.
+ * Propagates water head outward with hydraulic attenuation capped by local reach stage.
  */
 export function runBathtubFloodFill(terrain: TerrainModel, deltaH: number): FloodSimulationResult {
   const { rows, cols, elevations, riverMask, colBed } = terrain;
@@ -269,7 +244,7 @@ export function runBathtubFloodFill(terrain: TerrainModel, deltaH: number): Floo
       if (riverMask[idx] === 1) {
         const surface = colBed[c] + deltaH;
         waterHeads[idx] = surface;
-        depths[idx] = Math.max(0, surface - elevations[idx]);
+        depths[idx] = Math.max(0.35, deltaH);
         queueR[tailPtr] = r;
         queueC[tailPtr] = c;
         tailPtr++;
@@ -297,8 +272,9 @@ export function runBathtubFloodFill(terrain: TerrainModel, deltaH: number): Floo
       const nc = c + dirs[d][1];
       if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
       const nIdx = nr * cols + nc;
-      const hNext = Math.min(hCurr, colBed[nc] + deltaH);
-      if (hNext > elevations[nIdx] && hNext > waterHeads[nIdx] + 0.001) {
+      const rawNext = Math.min(hCurr - 0.22, colBed[nc] + deltaH);
+      const hNext = Math.min(rawNext, elevations[nIdx] + Math.max(0.35, deltaH * 0.72));
+      if (hNext > elevations[nIdx] && hNext > waterHeads[nIdx] + 0.02) {
         waterHeads[nIdx] = hNext;
         depths[nIdx] = hNext - elevations[nIdx];
         if (tailPtr < queueR.length) {
@@ -337,7 +313,6 @@ export function getScenarioFloodResult(
   terrain: TerrainModel,
   deltaH: number,
   cacheKey?: 'normal' | 'nino_moderado' | 'nino_fuerte',
-  geometry?: HydraulicGeometry,
 ): FloodSimulationResult {
   if (cacheKey) {
     let terrainCache = scenarioCache.get(terrain);
@@ -347,7 +322,7 @@ export function getScenarioFloodResult(
     }
     const cached = terrainCache.get(cacheKey);
     if (cached) return cached;
-    const presetDelta = computeHydrologySummary(SCENARIO_PRESETS[cacheKey].conditions, geometry).riverRiseM;
+    const presetDelta = computeHydrologySummary(SCENARIO_PRESETS[cacheKey].conditions).riverRiseM;
     const computed = runBathtubFloodFill(terrain, presetDelta);
     terrainCache.set(cacheKey, computed);
     return computed;

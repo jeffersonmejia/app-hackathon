@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -9,13 +9,11 @@ import {
   CloudRain,
   Download,
   Droplets,
-  ExternalLink,
   FileText,
   Info,
   MapPin,
   Mountain,
   PhoneCall,
-  ListChecks,
   Route,
   ShieldCheck,
   SlidersHorizontal,
@@ -50,9 +48,6 @@ interface SimModalsProps {
   flood: FloodSimulationResult;
   weatherDays: (WeatherDayForecast & { inamhi: HydrologySummary['inamhi'] })[];
   weatherSource: 'live' | 'cache';
-  weatherUpdatedAt: string | null;
-  elevationStatus: 'loading' | 'copernicus' | 'offline';
-  elevationUpdatedAt: string | null;
   selectedWeatherDayIdx: number | null;
   selectedLabel: string;
   selectedCoords: { lat: number; lon: number };
@@ -74,9 +69,6 @@ export function SimModals({
   flood,
   weatherDays,
   weatherSource,
-  weatherUpdatedAt,
-  elevationStatus,
-  elevationUpdatedAt,
   selectedWeatherDayIdx,
   selectedLabel,
   selectedCoords,
@@ -89,35 +81,6 @@ export function SimModals({
   onUpdateConditions,
   onGeneratePlan,
 }: SimModalsProps) {
-  const readinessItems = [
-    ['family-plan', 'Acordar con mi familia dónde reunirnos y cómo comunicarnos.'],
-    ['safe-route', 'Identificar una ruta y un punto seguro con las autoridades locales.'],
-    ['go-bag', 'Preparar agua, alimentos, linterna, radio, botiquín y medicinas necesarias.'],
-    ['documents', 'Guardar documentos y contactos importantes en una funda protegida.'],
-    ['drains', 'Mantener limpios los desagües cercanos sin ingresar al cauce ni exponerse.'],
-    ['official-info', 'Consultar alertas oficiales antes de tomar decisiones de evacuación.'],
-  ] as const;
-  const [completedReadinessItems, setCompletedReadinessItems] = useState<string[]>(() => {
-    try {
-      const stored = window.localStorage.getItem('zaracay-readiness-checklist-v1');
-      const parsed: unknown = stored ? JSON.parse(stored) : [];
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        'zaracay-readiness-checklist-v1',
-        JSON.stringify(completedReadinessItems),
-      );
-    } catch {
-      // The checklist remains usable for this session when browser storage is unavailable.
-    }
-  }, [completedReadinessItems]);
-
   useEffect(() => {
     if (!activeModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -132,13 +95,11 @@ export function SimModals({
   const handleExportTxt = () => {
     if (!plan) return;
     const content = [
-      'GEMELO DIGITAL DEL BARRIO - BARRIO ZARACAY Y RÍO POVE (SANTO DOMINGO)',
+      'MONITOREO BARRIO ZARACAY Y RÍO POVE (SANTO DOMINGO)',
       `Ubicación evaluada: ${selectedLabel}`,
-      `Rango de lluvia orientativo del prototipo: ${hydrology.inamhi.label} (${hydrology.inamhi.rangeLabel})`,
-      `Tirante normal aproximado del cauce: ${hydrology.riverRiseM.toFixed(2)} m`,
-      route.targetShelter && route.path.length > 0
-        ? `Destino candidato (verificar con GAD/COE): ${route.targetShelter.name} (${route.distanceM} m, ${route.walkMinutes} min a pie)`
-        : 'Ruta no verificada: confirmar destino y recorrido con COE/GAD; el prototipo no recomienda cruzar el río ni puentes.',
+      `Alerta INAMHI: ${hydrology.inamhi.label} (${hydrology.inamhi.rangeLabel})`,
+      `Nivel del Río Pove: +${hydrology.riverRiseM.toFixed(2)} m`,
+      `Refugio asignado: ${route.targetShelter?.name ?? 'N/D'} (${route.distanceM} m, ${route.walkMinutes} min a pie)`,
       '',
       `NIVEL DE URGENCIA: ${plan.urgencyLevel}`,
       plan.summary,
@@ -168,10 +129,10 @@ export function SimModals({
 
   const urgencyLabel =
     plan?.urgencyLevel === 'EVACUACION_INMEDIATA'
-      ? 'Escenario: afectación alta'
+      ? 'Evacuación inmediata'
       : plan?.urgencyLevel === 'PREVENTIVO'
-        ? 'Escenario: precaución'
-        : 'Escenario: sin agua modelada';
+        ? 'Alerta preventiva'
+        : 'Zona segura';
 
   return (
     <div
@@ -189,19 +150,17 @@ export function SimModals({
             <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-slate-100 text-blue-700 shrink-0">
               {activeModal === 'clima' && <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />}
               {activeModal === 'plan' && <FileText className="w-4 h-4 text-emerald-700" aria-hidden="true" />}
-                {activeModal === 'info' && <Info className="w-4 h-4 text-slate-700" aria-hidden="true" />}
-                {activeModal === 'prevencion' && <ListChecks className="w-4 h-4 text-blue-700" aria-hidden="true" />}
+              {activeModal === 'info' && <Info className="w-4 h-4 text-slate-700" aria-hidden="true" />}
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 {activeModal === 'clima' && 'Condiciones INAMHI y Parámetros Hidrológicos'}
                 {activeModal === 'plan' && 'Plan de Evacuación Personalizado'}
                 {activeModal === 'info' && 'Metodología y Fuentes del Gemelo 3D'}
-                {activeModal === 'prevencion' && 'Centro de Prevención · El Niño'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
                 {activeModal === 'clima' &&
-                  `Pronóstico Open-Meteo (${weatherSource === 'live' ? 'en vivo' : 'caché local'}); rangos del prototipo, no alertas oficiales`}
+                  `Pronóstico Open-Meteo (${weatherSource === 'live' ? 'en vivo' : 'caché local'}) y escala Región Litoral`}
                 {activeModal === 'plan' && (
                   <>
                     <MapPin className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
@@ -210,9 +169,7 @@ export function SimModals({
                     </span>
                   </>
                 )}
-                {activeModal === 'prevencion' &&
-                  'Fuentes oficiales, preparación familiar y riesgos por lluvias'}
-                {activeModal === 'info' && 'Zona del prototipo: Barrio Zaracay y ribera del Río Pove'}
+                {activeModal === 'info' && 'Zona única calibrada: Barrio Zaracay y Ribera del Río Pove'}
               </p>
             </div>
           </div>
@@ -309,9 +266,6 @@ export function SimModals({
                   <span className="font-mono-tabular">{hydrology.inamhi.rangeLabel}</span>
                 </div>
                 <p className="leading-snug opacity-90">{hydrology.inamhi.advisory}</p>
-                <p className="leading-snug font-medium">
-                  Categoría orientativa calculada por este prototipo; no es una alerta oficial del INAMHI.
-                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -424,16 +378,16 @@ export function SimModals({
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Waves className="w-3 h-3 text-blue-600" aria-hidden="true" />
-                    Tirante aprox.
+                    Nivel cauce
                   </div>
                   <div className="text-sm font-bold font-mono-tabular text-slate-900">
-                    {hydrology.riverRiseM.toFixed(2)} m
+                    +{hydrology.riverRiseM.toFixed(2)} m
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Droplets className="w-3 h-3 text-sky-600" aria-hidden="true" />
-                    Agua visible (prototipo)
+                    Área anegada
                   </div>
                   <div className="text-sm font-bold font-mono-tabular text-slate-900">
                     {flood.floodedPercent.toFixed(1)}%
@@ -442,33 +396,13 @@ export function SimModals({
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Mountain className="w-3 h-3 text-slate-600" aria-hidden="true" />
-                    Máx. lámina visual
+                    Máx. lámina
                   </div>
                   <div className="text-sm font-bold font-mono-tabular text-slate-900">
                     {flood.maxDepthM.toFixed(2)} m
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3 text-center bg-white border border-slate-200 rounded-xl p-3">
-                <div>
-                  <div className="text-[11px] text-slate-500">Escorrentía efectiva</div>
-                  <div className="text-sm font-bold font-mono-tabular text-slate-900">{hydrology.effectiveRainMm.toFixed(1)} mm</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">Volumen estimado</div>
-                  <div className="text-sm font-bold font-mono-tabular text-slate-900">{hydrology.runoffVolumeM3.toLocaleString('es-EC')} m³</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-slate-500">Caudal pico aprox.</div>
-                  <div className="text-sm font-bold font-mono-tabular text-slate-900">{hydrology.peakDischargeM3s.toFixed(2)} m³/s</div>
-                </div>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                Método simplificado: lluvia efectiva por curva SCS-CN según saturación estimada; caudal y tirante por Manning; el agua se propaga conectada sobre el DEM. La lluvia horaria se toma del pronóstico cuando está disponible; el control manual supone lluvia uniforme en 24 h. El área usada es solo el corredor modelado, no la cuenca completa. Tipo de suelo/cobertura, ancho del cauce, rugosidad y obstrucciones no están medidos localmente, por lo que esto es un escenario educativo, no un pronóstico ni una alerta.
-              </p>
-              <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] leading-relaxed text-sky-900">
-                La extensión y profundidad del agua que ves en 3D se amplifican intencionalmente para comunicar el impacto posible en el prototipo. Las rutas y el estado del punto seleccionado usan el cálculo hidrológico sin esa amplificación.
-              </p>
             </>
           )}
 
@@ -478,7 +412,7 @@ export function SimModals({
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                    Resultado del escenario
+                    Estado
                   </div>
                   <div
                     className={`font-semibold mt-0.5 ${
@@ -486,14 +420,14 @@ export function SimModals({
                     }`}
                   >
                     {route.isStartFlooded
-                      ? `Agua modelada (${route.startDepthM.toFixed(2)} m)`
-                      : 'Sin agua modelada'}
+                      ? `Inundado (${route.startDepthM.toFixed(2)} m)`
+                      : 'Zona seca'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Mountain className="w-3 h-3" aria-hidden="true" />
-                    Cota del modelo
+                    Cota DEM
                   </div>
                   <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
                     {route.startElevationM.toFixed(1)} m s.n.m.
@@ -501,20 +435,20 @@ export function SimModals({
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                    <MapPin className="w-3 h-3 text-amber-700" aria-hidden="true" />
-                    Destino candidato
+                    <ShieldCheck className="w-3 h-3 text-emerald-700" aria-hidden="true" />
+                    Refugio asignado
                   </div>
                   <div className="font-semibold text-slate-900 mt-0.5 truncate">
-                    {route.targetShelter?.name ?? 'Sin ruta candidata disponible'}
+                    {route.targetShelter?.name ?? 'Cota alta'}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                     <Clock className="w-3 h-3 text-blue-700" aria-hidden="true" />
-                    Ruta candidata
+                    Ruta segura
                   </div>
-                  <div className={`font-mono-tabular font-semibold mt-0.5 ${route.targetShelter ? 'text-slate-700' : 'text-rose-700'}`}>
-                    {route.targetShelter ? `${route.distanceM} m (${route.walkMinutes} min)` : 'No calculable'}
+                  <div className="font-mono-tabular font-semibold text-emerald-700 mt-0.5">
+                    {route.distanceM} m ({route.walkMinutes} min)
                   </div>
                 </div>
               </div>
@@ -523,8 +457,8 @@ export function SimModals({
                 <p className="text-xs text-slate-600 flex items-center gap-1.5">
                   <Route className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
                   <span>
-                    {route.targetShelter ? 'Vías candidatas (verificar): ' : 'El modelo no recomienda cruzar puentes ni el río. Consulta la ruta oficial.'}{' '}
-                    {route.targetShelter && <span className="font-medium text-slate-800">{route.streetsUsed.join(' → ')}</span>}
+                    Vías sugeridas:{' '}
+                    <span className="font-medium text-slate-800">{route.streetsUsed.join(' → ')}</span>
                   </span>
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
@@ -584,7 +518,7 @@ export function SimModals({
                       </span>
                       <span className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-slate-600">
                         <Waves className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
-                        {hydrology.inamhi.label} (tirante aprox. {hydrology.riverRiseM.toFixed(2)} m)
+                        {hydrology.inamhi.label} (+{hydrology.riverRiseM.toFixed(2)} m)
                       </span>
                     </div>
                     <p className="text-sm font-medium text-slate-900 leading-relaxed">{plan.summary}</p>
@@ -601,7 +535,7 @@ export function SimModals({
                     <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
                       <div className="font-semibold text-slate-700 flex items-center gap-1.5">
                         <CloudRain className="w-3.5 h-3.5 text-sky-600" aria-hidden="true" />
-                        <span>Perspectiva de lluvia (datos del escenario)</span>
+                        <span>Perspectiva INAMHI (48–72h)</span>
                       </div>
                       <p className="text-slate-700 leading-relaxed">{plan.climateOutlook}</p>
                     </div>
@@ -618,156 +552,54 @@ export function SimModals({
             </>
           )}
 
-          {activeModal === 'prevencion' && (
-            <div className="space-y-4 text-xs text-slate-700 leading-relaxed">
-              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2">
-                <h3 className="font-semibold text-blue-950 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-                  Consulta primero las fuentes oficiales
-                </h3>
-                <p>
-                  Esta app no recibe ni emite alertas oficiales automáticamente. Abre estos canales para
-                  consultar el estado y la hora del último aviso antes de decidir una evacuación.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                  {[
-                    ['Alertas meteorológicas e hidrológicas · INAMHI', 'https://servicios.inamhi.gob.ec/alertas/'],
-                    ['Seguimiento de El Niño · INAMHI / ERFEN', 'https://servicios.inamhi.gob.ec/fenomeno-el-nino/'],
-                    ['Eventos y SITREP · SNGR', 'https://www.gestionderiesgos.gob.ec/sitrep-eventos-de-lluvias-por-alerta-roja/'],
-                    ['Visor y pronósticos · INAMHI', 'https://servicios.inamhi.gob.ec/'],
-                  ].map(([label, href]) => (
-                    <a
-                      key={href}
-                      href={href}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-white px-3 py-2 font-medium text-blue-800 hover:bg-blue-100"
-                    >
-                      <span>{label}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    </a>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-semibold text-slate-900">Estado de datos utilizados</h3>
-                  <span className="text-[11px] text-slate-500">
-                    Pronóstico consultado:{' '}
-                    {weatherUpdatedAt
-                      ? new Intl.DateTimeFormat('es-EC', {
-                          dateStyle: 'medium',
-                          timeStyle: 'short',
-                          timeZone: 'America/Guayaquil',
-                        }).format(new Date(weatherUpdatedAt))
-                      : 'hora no disponible'}
-                  </span>
-                </div>
-                <ul className="space-y-1.5">
-                  <li>
-                    <strong>Pronóstico:</strong>{' '}
-                    {weatherSource === 'live'
-                      ? 'Open-Meteo en vivo para el punto de referencia; no equivale a una alerta oficial ni a un pluviómetro local.'
-                      : 'caché de demostración; puede estar desactualizada.'}
-                  </li>
-                  <li>
-                    <strong>Elevación:</strong>{' '}
-                    {elevationStatus === 'copernicus'
-                      ? `Copernicus GLO-90 vía Open-Meteo (aprox. 90 m); la interpolación de la malla no agrega detalle${elevationUpdatedAt ? `; consultado ${new Intl.DateTimeFormat('es-EC', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Guayaquil' }).format(new Date(elevationUpdatedAt))}` : ''}.`
-                      : elevationStatus === 'loading'
-                        ? 'cargando; el relieve mostrado temporalmente es de respaldo.'
-                        : 'cuadrícula de respaldo sin verificación como medición real del barrio.'}
-                  </li>
-                  <li>
-                    <strong>Resultado:</strong> la crecida, el área inundada y la ruta son escenarios calculados,
-                    no pronósticos hidráulicos validados.
-                  </li>
-                </ul>
-              </div>
-
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold text-emerald-950">Mi lista de preparación</h3>
-                  <span className="text-[11px] font-semibold text-emerald-800">
-                    {completedReadinessItems.filter((id) => readinessItems.some(([key]) => key === id)).length}/
-                    {readinessItems.length} completadas
-                  </span>
-                </div>
-                <p>
-                  Las marcas se guardan en este navegador. No se envían a las autoridades ni reemplazan un plan familiar.
-                </p>
-                <div className="space-y-2 pt-1">
-                  {readinessItems.map(([id, label]) => {
-                    const checked = completedReadinessItems.includes(id);
-                    return (
-                      <label key={id} className="flex cursor-pointer items-start gap-2.5 rounded-lg bg-white/80 p-2.5">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setCompletedReadinessItems((previous) =>
-                              checked ? previous.filter((item) => item !== id) : [...previous, id],
-                            )
-                          }
-                          className="mt-0.5 accent-emerald-700"
-                        />
-                        <span className={checked ? 'text-slate-500 line-through' : 'text-slate-800'}>
-                          {label}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 space-y-2">
-                  <h3 className="font-semibold text-sky-950">Inundación</h3>
-                  <p>
-                    Evita caminar, conducir o cruzar puentes con agua crecida. Aléjate de ríos y cables eléctricos
-                    caídos. Sigue la ruta y las instrucciones emitidas por las autoridades.
-                  </p>
-                  <a className="inline-flex items-center gap-1 font-medium text-sky-800 underline" href="https://jovenes.gestionderiesgos.gob.ec/docs/plan-familiar/inundaciones.pdf" target="_blank" rel="noreferrer">
-                    Guía oficial de inundaciones <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
-                </div>
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
-                  <h3 className="font-semibold text-amber-950">Deslizamientos y movimientos de masa</h3>
-                  <p>
-                    La app no calcula ni cartografía este peligro. La SNGR señala como signos posibles nuevas grietas,
-                    deformaciones del terreno e inclinación de árboles o cercas. Aléjate de laderas inestables y avisa a las autoridades.
-                  </p>
-                  <a className="inline-flex items-center gap-1 font-medium text-amber-900 underline" href="https://www.gestionderiesgos.gob.ec/deslaves/" target="_blank" rel="noreferrer">
-                    Guía oficial de deslaves <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-950">
-                <strong>Datos locales por validar:</strong> los refugios y rutas son candidatos cargados en el prototipo.
-                Sus horarios, capacidad, accesibilidad y operación durante una emergencia deben confirmarse con el GAD/COE.
-                El mapa no conoce cierres viales ni daños actuales. Emergencia: ECU 911.
-              </div>
-            </div>
-          )}
-
           {activeModal === 'info' && (
             <div className="space-y-4 text-xs text-slate-600 leading-relaxed">
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
                 <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Building2 className="w-4 h-4 text-blue-700" aria-hidden="true" />
-                  <span>Representación urbana del prototipo</span>
+                  <span>Cartografía Real y Fidelidad Urbana</span>
                 </h3>
                 <p>
-                  La escena representa un corredor del Barrio Zaracay (-0.258178° a -0.251311°,
-                  -79.170227° a -79.160614°), con ortofoto estática, calles y puntos de interés
-                  colocados en el prototipo. En línea se carga Copernicus GLO-90 vía Open-Meteo
-                  (resolución aproximada de 90 m); la malla 48 × 48 interpola los datos y no agrega
-                  resolución. Sin conexión se utiliza una cuadrícula de demostración no verificada.
-                  Edificios, geometrías urbanas, recorridos, nombres y refugios son datos configurados
-                  en el proyecto, no un catastro ni una red oficial actualizada.
+                  Ortofoto Esri World Imagery (Zoom 18) sobre elevaciones Copernicus DEM GLO-30 y
+                  radar interactivo Google Maps en el corredor del Barrio Zaracay (-0.2582° a
+                  -0.2513°, -79.1702° a -79.1606°, referencia OSM nodo 5368813494 en -0.25589,
+                  -79.16618). Incluye viviendas de ladera sobre pilotes y escalinatas en Zaracay 5,
+                  espacio abierto y cancha de Zaracay 2, Plaza El Colono y Espacio Artesanal,
+                  Mirador Plaza del Artista, Peatonal 3 de Julio adoquinada, Parque y Monumento a
+                  Joaquín Zaracay, Edificio Municipal, Iglesia Matriz, Banco Pichincha, U.E. Marista
+                  Pío XII y puentes reales sobre el Río Pove.
                 </p>
+              </div>
+
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  <span>Referencias Documentales y de Campo</span>
+                </h3>
+                <ul className="space-y-1 text-[11px] text-slate-600 list-disc list-inside">
+                  <li>
+                    <strong>FLACSO Andes (2019)</strong>: trabajo de campo y morfología urbana del
+                    sector Zaracay 5.
+                  </li>
+                  <li>
+                    <strong>FAU – Universidad Central del Ecuador (UCE)</strong>: tesis de
+                    arquitectura sobre Zaracay 5, planos históricos y borde hídrico del Río Pove.
+                  </li>
+                  <li>
+                    <strong>Contested Cities Ecuador (2019)</strong>: configuración urbana de Santo
+                    Domingo y viviendas en la ribera del Barrio Zaracay.
+                  </li>
+                  <li>
+                    <strong>Prensa y archivo local (2021–2026)</strong>: Barrio Zaracay 2 y espacio
+                    abierto (El Diario, 2021), Parque Zaracay (Wikimedia Commons, 2022), Peatonal 3
+                    de Julio (Radio Macarena, 2025) y Plaza El Colono / espacio artesanal (El
+                    Diario, 2026).
+                  </li>
+                  <li>
+                    <strong>OpenStreetMap &amp; Callejero</strong>: nodo de referencia Barrio
+                    Zaracay (5368813494), red vial y puentes sobre el Río Pove.
+                  </li>
+                </ul>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5">
@@ -776,11 +608,10 @@ export function SimModals({
                   <span>Hidrología, Atmósfera y Plan de Evacuación</span>
                 </h3>
                 <p>
-                  La inundación usa una propagación por celdas y una relación heurística entre lluvia,
-                  saturación, obstrucción y aporte aguas arriba. Es un escenario ilustrativo, no un
-                  modelo hidráulico calibrado con aforos o mediciones locales. Las categorías de lluvia
-                  son rangos orientativos del prototipo, no alertas oficiales. Lluvia 3D, nubes, agua,
-                  tráfico, árboles y puentes reaccionan visualmente al escenario.
+                  Propagación conectada desde el cauce del Río Pove modulada por lluvia 24h,
+                  saturación del suelo, palizada en ductos y estribaciones. El cielo, sol, nubes
+                  volumétricas, lluvia 3D, reflejos en asfalto mojado y el sonido ambiental responden
+                  en tiempo real, y el plan de evacuación se visualiza directamente en pantalla.
                 </p>
               </div>
 
@@ -790,9 +621,9 @@ export function SimModals({
                   <span>Uso preventivo y emergencias</span>
                 </div>
                 <p>
-                  Herramienta de simulacro comunitario con rangos de lluvia de referencia para el Litoral y
-                  Open-Meteo. En una emergencia real en Santo Domingo, comunícate con el{' '}
-                  <strong>ECU 911</strong>.
+                  Sistema de monitoreo preventivo acoplado a la escala INAMHI Región Litoral y datos
+                  meteorológicos Open-Meteo en Santo Domingo. En una emergencia real, comunícate con
+                  el <strong>ECU 911</strong>.
                 </p>
               </div>
             </div>

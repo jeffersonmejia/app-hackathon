@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { releaseCanvasAfterGpuUpload } from './webglMemory';
 
 export interface WeatherLightingInput {
   cloudCoverPct?: number;
@@ -320,7 +321,7 @@ export function createNormalMapFromHeightCanvas(
     tex.repeat.set(repeatX, repeatY);
   }
   tex.needsUpdate = true;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 /**
@@ -346,7 +347,7 @@ export function createSoftContactShadowTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 /**
@@ -432,11 +433,11 @@ export function buildDistantAndeanHillsRing(): {
     group.add(new THREE.Mesh(geo, mat));
   };
 
-  // Near verdant Chocó piedmont foothills (Cerro Bombolí / Toachi ridges)
+  // Near verdant Chocó piedmont foothills encircling the wider Santo Domingo urban basin
   buildRidgeTier({
-    innerR: 46,
-    outerR: 76,
-    peakHeight: 11.5,
+    innerR: 92,
+    outerR: 132,
+    peakHeight: 15.5,
     baseY: -0.4,
     radialSegs: 96,
     phase: 0.4,
@@ -446,9 +447,9 @@ export function buildDistantAndeanHillsRing(): {
 
   // Far misty Cordillera Occidental mountain silhouettes
   buildRidgeTier({
-    innerR: 72,
-    outerR: 118,
-    peakHeight: 22.0,
+    innerR: 126,
+    outerR: 186,
+    peakHeight: 29.0,
     baseY: -0.8,
     radialSegs: 112,
     phase: 2.1,
@@ -491,27 +492,30 @@ export const FILMIC_COLOR_GRADE_SHADER = {
 
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = texel.rgb;
+      vec3 col = max(texel.rgb, vec3(0.0));
 
-      // Subtle filmic S-curve contrast without crushing shadows or blowing highlights
-      col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+      // Safe HDR-aware filmic S-curve: apply polynomial ONLY inside [0, 1] so bright HDR highlights NEVER invert negative (fixes cyan/blue/yellow blobs!)
+      vec3 sdr = clamp(col, 0.0, 1.0);
+      vec3 hdrExcess = max(col - vec3(1.0), vec3(0.0));
+      vec3 curvedSdr = mix(sdr, sdr * sdr * (3.0 - 2.0 * sdr), 0.14);
+      col = curvedSdr + hdrExcess;
 
-      // Gentle outdoor split-tone: sunlit warm golden highlights, cool cyan-slate shadows
+      // Gentle outdoor split-tone: sunlit warm golden highlights, cool slate shadows
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      vec3 warmHigh = vec3(1.025, 1.008, 0.975);
-      vec3 coolShadow = mix(vec3(0.96, 0.99, 1.03), vec3(0.91, 0.96, 1.04), uStormMix);
-      col *= mix(coolShadow, warmHigh, smoothstep(0.18, 0.78, luma));
+      vec3 warmHigh = vec3(1.015, 1.004, 0.985);
+      vec3 coolShadow = mix(vec3(0.97, 0.99, 1.02), vec3(0.93, 0.97, 1.02), uStormMix);
+      col *= mix(coolShadow, warmHigh, smoothstep(0.18, 0.78, clamp(luma, 0.0, 1.0)));
 
-      // Subtle saturation polish (slightly richer foliage & sky in daylight, moodier in storm)
-      float sat = mix(1.07, 0.94, uStormMix);
-      col = mix(vec3(luma), col, sat);
+      // Subtle saturation polish (clamped non-negative)
+      float sat = mix(1.05, 0.95, uStormMix);
+      col = max(mix(vec3(luma), col, sat), vec3(0.0));
 
       // Subtle natural camera vignette
       vec2 centered = vUv - 0.5;
       float distSq = dot(centered, centered);
-      col *= 1.0 - distSq * uVignette * 2.2;
+      col *= 1.0 - distSq * uVignette * 2.0;
 
-      gl_FragColor = vec4(max(col, vec3(0.0)), texel.a);
+      gl_FragColor = vec4(col, texel.a);
     }
   `,
 };

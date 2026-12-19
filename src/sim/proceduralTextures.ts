@@ -3,6 +3,10 @@ import {
   createNormalMapFromHeightCanvas,
   createSoftContactShadowTexture,
 } from './realisticEnv';
+import {
+  releaseCanvasAfterGpuUpload,
+  releaseScratchCanvas,
+} from './webglMemory';
 
 export interface ZaracayTextureBundle {
   facadeCommercial: THREE.CanvasTexture;
@@ -40,6 +44,7 @@ export interface ZaracayTextureBundle {
   busEjecutransFront: THREE.CanvasTexture;
   busEjecutransRoof: THREE.CanvasTexture;
   foliageCanopyAlpha: THREE.CanvasTexture;
+  broadTropicalLeafAlpha: THREE.CanvasTexture;
   treeBark: THREE.CanvasTexture;
   treeBarkBump: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
@@ -50,6 +55,7 @@ export interface ZaracayTextureBundle {
   waterNormal: THREE.CanvasTexture;
   waterFoam: THREE.CanvasTexture;
   grassTurf: THREE.CanvasTexture;
+  grassTurfNormal: THREE.CanvasTexture;
   contactShadowSoft: THREE.CanvasTexture;
   sunGlow: THREE.CanvasTexture;
   cloudPuffSoft: THREE.CanvasTexture;
@@ -63,6 +69,16 @@ export interface ZaracayTextureBundle {
   granizadosBanner: THREE.CanvasTexture;
   woodBoardwalk: THREE.CanvasTexture;
   curbYellowBlack: THREE.CanvasTexture;
+  terracottaPaver: THREE.CanvasTexture;
+  plazaArtistaBanner: THREE.CanvasTexture;
+  muralParqueLineal: THREE.CanvasTexture;
+  muralTaludGalapagos: THREE.CanvasTexture;
+  fybecaFacade: THREE.CanvasTexture;
+  digitalPhotoFacade: THREE.CanvasTexture;
+  comandatoFacade: THREE.CanvasTexture;
+  supermaxiFacade: THREE.CanvasTexture;
+  epmtSdSign: THREE.CanvasTexture;
+  bambooFascia: THREE.CanvasTexture;
   npcFaces: THREE.CanvasTexture[];
   dispose: () => void;
 }
@@ -89,7 +105,7 @@ function finalizeTexture(
     tex.repeat.set(repeatX, repeatY);
   }
   tex.needsUpdate = true;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -644,72 +660,181 @@ function createMunicipioFacadeTexture(maxAniso: number): THREE.CanvasTexture {
 }
 
 /**
- * Escudo de Santo Domingo de los Tsáchilas shield emblem mounted on the Municipal corner pylon.
+ * Official Escudo del Cantón Santo Domingo de los Colorados (matching wiki_5_Escudo_del_Cant_n_Santo_Domingo_de_los_Colorados.png):
+ * Golden flaming torch crown, white arched motto banner, red/green split shield border,
+ * golden field with crimson-red Tsáchila bust + white cotton crown, blue lower dome with green palm, and golden lower orb.
  */
 function createMunicipioCrestTexture(maxAniso: number): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(256, 256);
-  ctx.clearRect(0, 0, 256, 256);
+  const [c, ctx] = makeCanvas(512, 512);
+  ctx.clearRect(0, 0, 512, 512);
 
-  // Red flame / laurel crest at top
-  ctx.fillStyle = '#dc2626';
+  // 1. Golden flaming cauldron torch at top
+  const flameGrad = ctx.createRadialGradient(256, 78, 12, 256, 70, 72);
+  flameGrad.addColorStop(0, '#fef08a');
+  flameGrad.addColorStop(0.55, '#f97316');
+  flameGrad.addColorStop(1, '#ea580c');
+  ctx.fillStyle = flameGrad;
   ctx.beginPath();
-  ctx.ellipse(128, 34, 32, 16, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Outer curved triangular shield border (green & red ribbon)
-  ctx.fillStyle = '#15803d';
-  ctx.beginPath();
-  ctx.moveTo(46, 56);
-  ctx.lineTo(210, 56);
-  ctx.quadraticCurveTo(214, 178, 128, 232);
-  ctx.quadraticCurveTo(42, 178, 46, 56);
+  ctx.moveTo(204, 114);
+  ctx.quadraticCurveTo(186, 62, 212, 42);
+  ctx.quadraticCurveTo(222, 64, 240, 36);
+  ctx.quadraticCurveTo(260, 10, 274, 18);
+  ctx.quadraticCurveTo(286, 44, 304, 48);
+  ctx.quadraticCurveTo(322, 74, 306, 114);
   ctx.closePath();
   ctx.fill();
 
-  ctx.strokeStyle = '#dc2626';
-  ctx.lineWidth = 10;
+  // Golden torch cup & stem
+  const goldGrad = ctx.createLinearGradient(196, 112, 316, 178);
+  goldGrad.addColorStop(0, '#a16207');
+  goldGrad.addColorStop(0.45, '#eab308');
+  goldGrad.addColorStop(1, '#854d0e');
+  ctx.fillStyle = goldGrad;
+  ctx.fillRect(194, 112, 124, 14);
+  ctx.beginPath();
+  ctx.arc(256, 126, 54, 0, Math.PI);
+  ctx.fill();
+  ctx.fillRect(240, 172, 32, 24);
+
+  // Bottom golden vertical finial & orb below shield tip
+  ctx.fillStyle = '#a16207';
+  ctx.fillRect(247, 456, 18, 28);
+  ctx.beginPath();
+  ctx.arc(256, 484, 20, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Outer shield split border: bright red (left) & deep forest green (right)
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(74, 214);
+  ctx.quadraticCurveTo(256, 158, 438, 214);
+  ctx.quadraticCurveTo(432, 390, 256, 468);
+  ctx.quadraticCurveTo(80, 390, 74, 214);
+  ctx.closePath();
+  ctx.clip();
+
+  ctx.fillStyle = '#ef120c';
+  ctx.fillRect(70, 155, 186, 320);
+  ctx.fillStyle = '#064e0b';
+  ctx.fillRect(256, 155, 190, 320);
+
+  // Top curved white motto arch
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(74, 214);
+  ctx.quadraticCurveTo(256, 158, 438, 214);
+  ctx.lineTo(410, 242);
+  ctx.quadraticCurveTo(256, 194, 102, 242);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Crisp black outer shield stroke
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(74, 214);
+  ctx.quadraticCurveTo(256, 158, 438, 214);
+  ctx.quadraticCurveTo(432, 390, 256, 468);
+  ctx.quadraticCurveTo(80, 390, 74, 214);
+  ctx.closePath();
   ctx.stroke();
 
-  // Inner golden shield field
-  ctx.fillStyle = '#facc15';
+  // 3. Inner golden shield field
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(62, 70);
-  ctx.lineTo(194, 70);
-  ctx.quadraticCurveTo(196, 168, 128, 212);
-  ctx.quadraticCurveTo(60, 168, 62, 70);
+  ctx.moveTo(116, 240);
+  ctx.quadraticCurveTo(256, 198, 396, 240);
+  ctx.quadraticCurveTo(388, 370, 256, 432);
+  ctx.quadraticCurveTo(124, 370, 116, 240);
+  ctx.closePath();
+  ctx.fillStyle = '#f5be0b';
+  ctx.fill();
+  ctx.clip();
+
+  // Sculpted crimson-red Tsáchila bust with white misili crown band
+  ctx.fillStyle = '#d90404';
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 4;
+  // Shoulders & chest
+  ctx.beginPath();
+  ctx.moveTo(148, 378);
+  ctx.quadraticCurveTo(186, 332, 216, 326);
+  ctx.lineTo(290, 326);
+  ctx.quadraticCurveTo(334, 330, 360, 382);
+  ctx.lineTo(356, 412);
+  ctx.lineTo(152, 412);
   ctx.closePath();
   ctx.fill();
+  ctx.stroke();
 
-  // Lower sky-blue water/horizon band & green hills
-  ctx.fillStyle = '#1d4ed8';
+  // Neck & head
   ctx.beginPath();
-  ctx.moveTo(82, 152);
-  ctx.lineTo(174, 152);
-  ctx.quadraticCurveTo(156, 188, 128, 204);
-  ctx.quadraticCurveTo(100, 188, 82, 152);
-  ctx.closePath();
+  ctx.ellipse(238, 286, 36, 44, -0.05, 0, Math.PI * 2);
   ctx.fill();
+  ctx.stroke();
 
-  // Stylized Tsáchila figure silhouette with iconic red achiote crown
-  ctx.fillStyle = '#b91c1c';
-  ctx.beginPath();
-  ctx.arc(128, 108, 22, Math.PI, 0);
-  ctx.fill();
-  ctx.fillStyle = '#d99a6c';
-  ctx.beginPath();
-  ctx.arc(128, 118, 16, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(108, 134, 40, 24);
-
-  // Banner ribbon "SANTO DOMINGO"
+  // Iconic white cotton crown band atop red achiote hair
   ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(54, 52, 148, 20);
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.beginPath();
+  ctx.ellipse(238, 244, 24, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // Facial shadow lines
+  ctx.strokeStyle = '#450a0a';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(212, 276);
+  ctx.lineTo(258, 276);
+  ctx.moveTo(222, 298);
+  ctx.lineTo(252, 298);
+  ctx.stroke();
+
+  // Lower sky-blue arched dome with green tropical palm tree
+  ctx.fillStyle = '#0284e8';
+  ctx.beginPath();
+  ctx.moveTo(156, 378);
+  ctx.quadraticCurveTo(256, 336, 356, 378);
+  ctx.lineTo(256, 440);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Lush green palm in center of blue arch
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(252, 386, 7, 30);
+  for (let f = -3; f <= 3; f++) {
+    ctx.strokeStyle = f % 2 === 0 ? '#16a34a' : '#22c55e';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(256, 390);
+    ctx.quadraticCurveTo(256 + f * 12, 368 - Math.abs(f) * 2, 256 + f * 18, 378 + Math.abs(f) * 3);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Inner shield outline
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(116, 240);
+  ctx.quadraticCurveTo(256, 198, 396, 240);
+  ctx.quadraticCurveTo(388, 370, 256, 432);
+  ctx.quadraticCurveTo(124, 370, 116, 240);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Curved motto text on white top banner
+  ctx.fillStyle = '#09090b';
+  ctx.font = '900 18px Arial, Helvetica, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('SANTO DOMINGO', 128, 62);
+  ctx.fillText('SANTO DOMINGO DE LOS COLORADOS', 256, 206);
 
   return finalizeTexture(c, maxAniso, true);
 }
@@ -1035,44 +1160,427 @@ function createAsphaltPbrMaps(maxAniso: number): [THREE.CanvasTexture, THREE.Can
   rCtx.fillRect(168, 0, 44, 256);
 
   const normal = createNormalMapFromHeightCanvas(hCanv, 1.7, maxAniso, 1, 2, true);
+  releaseScratchCanvas(hCanv);
   const roughness = finalizeTexture(rCanv, maxAniso, false, 1, 2, true);
   return [normal, roughness];
 }
 
 function createSidewalkTileTexture(maxAniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(256, 256);
-  ctx.fillStyle = '#cfd4d8';
+  // Authentic Santo Domingo terracotta-red & weathered grey adoquín sidewalk pavers
+  ctx.fillStyle = '#9c786c';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Subtle concrete aggregate
-  for (let i = 0; i < 650; i++) {
-    const v = 185 + Math.floor(hashSeed(i * 6.3) * 38);
-    ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
-    ctx.fillRect(hashSeed(i * 3.1) * 256, hashSeed(i * 9.3) * 256, 3, 3);
+  const brickW = 32;
+  const brickH = 16;
+  for (let row = 0; row < 16; row++) {
+    const y = row * brickH;
+    const offset = (row % 2) * (brickW / 2);
+    for (let col = -1; col <= 8; col++) {
+      const x = col * brickW + offset;
+      const n = hashSeed(row * 29.1 + col * 13.7);
+      const isGrey = n > 0.68;
+      if (isGrey) {
+        const g = 136 + Math.floor(n * 34);
+        ctx.fillStyle = `rgb(${g + 4},${g},${g - 3})`;
+      } else {
+        const r = 148 + Math.floor(n * 36);
+        const g = 104 + Math.floor(n * 24);
+        const b = 92 + Math.floor(n * 20);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+      }
+      ctx.fillRect(x + 1.5, y + 1.5, brickW - 3, brickH - 3);
+    }
   }
 
-  // Concrete paver expansion joints
-  ctx.strokeStyle = 'rgba(100, 110, 120, 0.35)';
-  ctx.lineWidth = 3;
-  for (let y = 0; y < 256; y += 64) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(256, y);
-    ctx.stroke();
-  }
-  for (let x = 0; x < 256; x += 64) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, 256);
-    ctx.stroke();
+  // Subtle grime & rain dampness across mortar joints
+  for (let i = 0; i < 420; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(35,32,28,0.12)' : 'rgba(220,210,200,0.08)';
+    ctx.fillRect(hashSeed(i * 3.1) * 256, hashSeed(i * 9.3) * 256, 4, 3);
   }
 
-  // Outer painted grey/white curb border edges
-  ctx.fillStyle = '#aeb6bf';
-  ctx.fillRect(0, 0, 12, 256);
-  ctx.fillRect(244, 0, 12, 256);
+  // Authentic Santo Domingo solid municipal yellow-painted concrete curb borders!
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 0, 18, 256);
+  ctx.fillRect(238, 0, 18, 256);
+  // Weathered concrete edge wear along the yellow paint
+  ctx.fillStyle = 'rgba(71, 64, 48, 0.28)';
+  ctx.fillRect(16, 0, 4, 256);
+  ctx.fillRect(236, 0, 4, 256);
 
   return finalizeTexture(c, maxAniso, true, 1, 1, true);
+}
+
+/**
+ * Interlocking warm terracotta & beige adoquín pavers for Mirador Plaza del Artista & bridge walkways.
+ */
+function createTerracottaPaverTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#8b7466';
+  ctx.fillRect(0, 0, 256, 256);
+
+  const bw = 28;
+  const bh = 14;
+  for (let r = 0; r < 19; r++) {
+    const y = r * bh;
+    const off = (r % 2) * (bw * 0.5);
+    for (let col = -1; col <= 10; col++) {
+      const x = col * bw + off;
+      const s = hashSeed(r * 17.3 + col * 31.1);
+      const red = Math.round(156 + s * 36);
+      const grn = Math.round(118 + s * 28);
+      const blu = Math.round(98 + s * 22);
+      ctx.fillStyle = `rgb(${red},${grn},${blu})`;
+      ctx.fillRect(x + 1.4, y + 1.4, bw - 2.8, bh - 2.8);
+    }
+  }
+  // Decorative grey stone drainage band down one side matching 111 C. Río Pilatón photo
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillRect(204, 0, 24, 256);
+  ctx.strokeStyle = 'rgba(55, 65, 81, 0.35)';
+  ctx.lineWidth = 2;
+  for (let y = 0; y < 256; y += 24) {
+    ctx.beginPath();
+    ctx.moveTo(204, y);
+    ctx.lineTo(228, y);
+    ctx.stroke();
+  }
+  return finalizeTexture(c, maxAniso, true, 3, 2, true);
+}
+
+/**
+ * Authentic "PLAZA DEL ARTISTA - Santo Domingo" billboard sign mounted on the cantilevered canopy.
+ */
+function createPlazaArtistaBannerTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 224);
+  const bg = ctx.createLinearGradient(0, 0, 512, 224);
+  bg.addColorStop(0, '#c7d2e8');
+  bg.addColorStop(0.55, '#dfe6f2');
+  bg.addColorStop(1, '#b8c4d9');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 224);
+
+  // Subtle decorative musical/artist silhouette art on right half
+  ctx.fillStyle = 'rgba(71, 85, 105, 0.18)';
+  ctx.beginPath();
+  ctx.arc(386, 108, 72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.beginPath();
+  ctx.arc(374, 96, 46, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp header text
+  ctx.fillStyle = '#1e293b';
+  ctx.font = '900 44px Inter, Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText('PLAZA DEL', 28, 26);
+  ctx.fillText('ARTISTA', 28, 72);
+
+  ctx.fillStyle = '#334155';
+  ctx.font = 'italic 600 22px Georgia, serif';
+  ctx.fillText('Mirador Río Pove', 30, 128);
+
+  // Santo Domingo municipal dark footer badge with colorful accent bars
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 174, 512, 50);
+  const colors = ['#ef4444', '#facc15', '#22c55e', '#0ea5e9', '#a855f7'];
+  for (let i = 0; i < colors.length; i++) {
+    ctx.fillStyle = colors[i];
+    ctx.fillRect(i * 104, 168, 104, 8);
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 26px Inter, Arial, sans-serif';
+  ctx.fillText('Santo Domingo', 30, 187);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Vibrant civic mural painted across the stepped concrete retaining walls & stairs of Parque Lineal Río Pove
+ * (exact color energy of the Street View murals along Av. Galápagos & below Plaza del Artista).
+ */
+function createMuralParqueLinealTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(1024, 256);
+  // Sky-cyan to violet tropical gradient base
+  const bg = ctx.createLinearGradient(0, 0, 1024, 0);
+  bg.addColorStop(0, '#4c1d95');
+  bg.addColorStop(0.22, '#0284c7');
+  bg.addColorStop(0.45, '#15803d');
+  bg.addColorStop(0.68, '#0ea5e9');
+  bg.addColorStop(0.86, '#7c3aed');
+  bg.addColorStop(1, '#be185d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1024, 256);
+
+  // Flowing multi-colored Tsáchila heritage ribbons & swirling organic waves
+  const waveColors = ['#facc15', '#ec4899', '#22c55e', '#f97316', '#38bdf8', '#ef4444'];
+  for (let w = 0; w < waveColors.length; w++) {
+    ctx.strokeStyle = waveColors[w];
+    ctx.lineWidth = 14 + (w % 3) * 6;
+    ctx.beginPath();
+    for (let x = 0; x <= 1024; x += 32) {
+      const y = 132 + Math.sin(x * 0.012 + w * 1.1) * 64 + Math.cos(x * 0.025 - w) * 24;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // Stylized warm ochre/coral portraits, tropical leaves & floral medallions seen on the retaining wall
+  const medallions: Array<[number, number, number, string, string]> = [
+    [140, 118, 66, '#f97316', '#fde047'],
+    [355, 134, 72, '#ec4899', '#fef08a'],
+    [590, 112, 76, '#f59e0b', '#fb7185'],
+    [825, 128, 68, '#22c55e', '#38bdf8'],
+  ];
+  for (const [cx, cy, rad, colA, colB] of medallions) {
+    ctx.fillStyle = colA;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = colB;
+    ctx.beginPath();
+    ctx.arc(cx - 10, cy - 8, rad * 0.56, 0, Math.PI * 2);
+    ctx.fill();
+    // Expressive dark mural outlines
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Lush painted green foliage along lower edge & concrete rain-weathering patina
+  ctx.fillStyle = '#166534';
+  for (let x = 0; x < 1024; x += 48) {
+    ctx.beginPath();
+    ctx.arc(x + 24, 246, 36 + hashSeed(x) * 18, Math.PI, 0);
+    ctx.fill();
+  }
+  const dirt = ctx.createLinearGradient(0, 210, 0, 256);
+  dirt.addColorStop(0, 'rgba(30, 28, 22, 0)');
+  dirt.addColorStop(1, 'rgba(30, 28, 22, 0.45)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, 210, 1024, 46);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Iconic colorful diagonal-striped geometric mural painted along the steep south embankment of Av. Galápagos
+ * (matching image_0c8c96c6.png left-side sloped concrete wall!).
+ */
+function createMuralTaludGalapagosTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 256);
+  ctx.fillStyle = '#52525b';
+  ctx.fillRect(0, 0, 512, 256);
+
+  const stripes = [
+    '#0f766e',
+    '#b91c1c',
+    '#eab308',
+    '#1d4ed8',
+    '#be185d',
+    '#15803d',
+    '#ea580c',
+    '#4338ca',
+  ];
+  const sw = 42;
+  ctx.save();
+  ctx.translate(-90, 0);
+  for (let i = 0; i < 18; i++) {
+    ctx.fillStyle = stripes[i % stripes.length];
+    ctx.beginPath();
+    ctx.moveTo(i * sw, 0);
+    ctx.lineTo((i + 1) * sw, 0);
+    ctx.lineTo((i + 1) * sw + 130, 256);
+    ctx.lineTo(i * sw + 130, 256);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Horizontal masonry courses & humid moss/rain weathering so it looks painted on real concrete embankment
+  ctx.strokeStyle = 'rgba(24, 24, 27, 0.25)';
+  ctx.lineWidth = 2;
+  for (let y = 18; y < 256; y += 22) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+  const topGrass = ctx.createLinearGradient(0, 0, 0, 48);
+  topGrass.addColorStop(0, 'rgba(46, 72, 34, 0.72)');
+  topGrass.addColorStop(1, 'rgba(46, 72, 34, 0)');
+  ctx.fillStyle = topGrass;
+  ctx.fillRect(0, 0, 512, 48);
+
+  return finalizeTexture(c, maxAniso, true, 2, 1, true);
+}
+
+/**
+ * Farmacias Fybeca (Av. de los Tsáchilas & Av. Quito) deep navy blue corner building matching Street View photo.
+ */
+function createFybecaFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  // Upper Santo Domingo warm concrete stories with wrought-iron balcony grilles
+  ctx.fillStyle = '#d6cfc4';
+  ctx.fillRect(0, 0, 512, 240);
+  for (let row = 0; row < 2; row++) {
+    const y = 20 + row * 102;
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(24, y, 464, 72);
+    ctx.fillStyle = '#64748b';
+    for (let x = 28; x < 484; x += 22) {
+      ctx.fillRect(x, y + 36, 3, 36);
+    }
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(22, y + 34, 468, 5);
+  }
+
+  // Deep royal/navy blue Fybeca fascia & ground-floor corner wrap
+  ctx.fillStyle = '#17387a';
+  ctx.fillRect(0, 238, 512, 274);
+  // Purple/blue upper dental clinic accent stripe ("Any Dent" band seen in photo)
+  ctx.fillStyle = '#2e2b7a';
+  ctx.fillRect(0, 238, 512, 54);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'italic 700 30px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('CENTRO ODONTOLÓGICO', 256, 266);
+
+  // Iconic bold white/red "FARMACIAS Fybeca" sign panel
+  ctx.fillStyle = '#112a63';
+  ctx.fillRect(18, 298, 476, 72);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(18, 362, 476, 10);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 54px Inter, Arial, sans-serif';
+  ctx.fillText('Fybeca', 256, 336);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '700 13px Arial, sans-serif';
+  ctx.fillText('FARMACIAS', 256, 306);
+
+  // Bright glass pharmacy display windows & corner glass entry door
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(26, 384, 178, 122);
+  ctx.fillRect(308, 384, 178, 122);
+  ctx.fillStyle = '#38bdf8';
+  ctx.globalAlpha = 0.22;
+  ctx.fillRect(32, 390, 166, 110);
+  ctx.fillRect(314, 390, 166, 110);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(218, 392, 76, 118);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(218, 392, 76, 118);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Digital Photo Express / Konica royal-blue corner commercial building on Av. de los Tsáchilas & C. Dominicos.
+ */
+function createDigitalPhotoFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 384);
+  // Crisp off-white concrete upper shell with vibrant royal blue Konica fascia bands
+  ctx.fillStyle = '#eef2f6';
+  ctx.fillRect(0, 0, 512, 384);
+
+  // Top bold royal-blue fascia band
+  ctx.fillStyle = '#1d32a8';
+  ctx.fillRect(0, 0, 512, 92);
+  // Konica rainbow-arc emblem
+  const arcCols = ['#ef4444', '#facc15', '#22c55e', '#38bdf8'];
+  for (let i = 0; i < arcCols.length; i++) {
+    ctx.strokeStyle = arcCols[i];
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(88, 62, 34 - i * 6, Math.PI, 0);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 30px Arial, Helvetica, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Digital', 142, 30);
+  ctx.font = '800 34px Arial, Helvetica, sans-serif';
+  ctx.fillText('Photo Express', 142, 64);
+
+  // 2nd floor dark tinted windows framed in royal blue
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(28, 108, 210, 96);
+  ctx.fillRect(274, 108, 210, 96);
+  ctx.strokeStyle = '#1d32a8';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(28, 108, 210, 96);
+  ctx.strokeRect(274, 108, 210, 96);
+
+  // Mid-floor royal-blue sign band
+  ctx.fillStyle = '#1d32a8';
+  ctx.fillRect(0, 218, 512, 54);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 26px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('Konica · Digital Photo Express', 256, 246);
+
+  // Ground-floor bright blue columns + glass shopfront
+  ctx.fillStyle = '#0369a1';
+  ctx.fillRect(0, 272, 512, 112);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(36, 286, 134, 98);
+  ctx.fillRect(194, 286, 124, 98);
+  ctx.fillRect(342, 286, 134, 98);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Comandato & Moto Power vibrant Av. Quito commercial block (vivid green/blue + orange retail bays).
+ */
+function createComandatoFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  // Left half: Comandato vibrant green & blue commercial facade
+  ctx.fillStyle = '#15803d';
+  ctx.fillRect(0, 0, 270, 512);
+  ctx.fillStyle = '#0369a1';
+  ctx.fillRect(0, 240, 270, 82);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 32px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('COMANDATO', 135, 282);
+  // Upper dark glass panes
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(20, 38, 230, 82);
+  ctx.fillRect(20, 140, 230, 82);
+  // Open retail ground floor
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(20, 342, 230, 166);
+  ctx.fillStyle = 'rgba(254, 240, 138, 0.25)';
+  ctx.fillRect(26, 350, 218, 96);
+
+  // Right half: Moto Power vivid orange showroom facade
+  ctx.fillStyle = '#ea580c';
+  ctx.fillRect(270, 0, 242, 512);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(270, 236, 242, 74);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 28px Inter, Arial, sans-serif';
+  ctx.fillText('MOTO POWER', 391, 274);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(290, 42, 202, 82);
+  ctx.fillRect(290, 140, 202, 80);
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(290, 336, 202, 172);
+  ctx.fillStyle = 'rgba(255, 237, 213, 0.22)';
+  ctx.fillRect(296, 344, 190, 94);
+
+  return finalizeTexture(c, maxAniso, true);
 }
 
 function createZebraCrosswalkTexture(maxAniso: number): THREE.CanvasTexture {
@@ -1304,7 +1812,7 @@ function createSunGlowTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 /**
@@ -1341,7 +1849,7 @@ function createCloudPuffSoftTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 function createValleyGroundTexture(maxAniso: number): THREE.CanvasTexture {
@@ -1676,80 +2184,131 @@ function createBusEjecutransRoofTexture(maxAniso: number): THREE.CanvasTexture {
 }
 
 /**
- * GTA V-style high-density alpha-cutout tropical foliage branch/leaf cluster texture.
- * Transparent background with dozens of layered pointed Chocó-Andino leaves, midribs,
- * shadowed interior foliage, and warm sunlit tips (used with alphaTest: 0.42 & DoubleSide).
+ * High-detail 512x512 alpha-cutout Chocó-Andino tropical foliage branch & leaf cluster texture.
+ * Renders 195 layered, individually veined glossy emerald & sunlit lime tropical leaves with
+ * crisp midribs, pinnate lateral venation, deep shaded interior foliage, and dew highlights
+ * matching Santo Domingo's Sendero Ecológico del Río Pove riparian monte.
  */
 function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(256, 256);
-  ctx.clearRect(0, 0, 256, 256);
+  const size = 512;
+  const half = size * 0.5;
+  const [c, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
 
-  // Radiating dark woody twigs anchoring the branch cluster
-  ctx.strokeStyle = '#3e2c1e';
+  // Organic dark woody twigs anchoring the branch cluster
+  ctx.strokeStyle = '#332418';
   ctx.lineCap = 'round';
-  for (let b = 0; b < 7; b++) {
-    const a = (b / 7) * Math.PI * 2 + 0.3;
-    ctx.lineWidth = 5;
+  for (let b = 0; b < 9; b++) {
+    const a = (b / 9) * Math.PI * 2 + 0.24;
+    ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.moveTo(128, 132);
+    ctx.moveTo(half, half + 8);
     ctx.quadraticCurveTo(
-      128 + Math.cos(a + 0.25) * 44,
-      132 + Math.sin(a + 0.25) * 44,
-      128 + Math.cos(a) * 92,
-      132 + Math.sin(a) * 92,
+      half + Math.cos(a + 0.24) * 86,
+      half + 8 + Math.sin(a + 0.24) * 86,
+      half + Math.cos(a) * 184,
+      half + 8 + Math.sin(a) * 184,
     );
     ctx.stroke();
   }
 
-  // Draw 128 overlapping organic Chocó-Andino leaflets (deep mossy interior shadows -> sunlit olive-emerald tips)
-  const leafColors = [
-    '#0e2412',
-    '#153419',
-    '#1d4420',
-    '#265526',
-    '#31652a',
-    '#3e752f',
-    '#528636',
+  // Rich Santo Domingo tropical emerald -> vibrant sunlit lime-green palette
+  const leafPalette = [
+    { base: '#0a2612', lit: '#154420', vein: 'rgba(130, 198, 96, 0.26)' },
+    { base: '#0f3819', lit: '#1d5b28', vein: 'rgba(148, 214, 104, 0.30)' },
+    { base: '#154d20', lit: '#257530', vein: 'rgba(166, 228, 114, 0.34)' },
+    { base: '#1d6527', lit: '#328f39', vein: 'rgba(182, 238, 124, 0.38)' },
+    { base: '#277c2d', lit: '#44aa43', vein: 'rgba(196, 244, 134, 0.42)' },
+    { base: '#379434', lit: '#5ec24c', vein: 'rgba(212, 250, 148, 0.46)' },
+    { base: '#4ea93b', lit: '#82d656', vein: 'rgba(226, 255, 166, 0.50)' },
   ];
 
-  for (let i = 0; i < 128; i++) {
-    const radial = Math.sqrt(hashSeed(i * 4.7 + 0.2)) * 100;
-    const angle = hashSeed(i * 9.3 + 1.4) * Math.PI * 2;
-    const lx = 128 + Math.cos(angle) * radial;
-    const ly = 128 + Math.sin(angle) * radial;
-    const leafLen = 15 + hashSeed(i * 6.1 + 2.7) * 19;
-    const leafWid = 6 + hashSeed(i * 8.9 + 3.1) * 6.5;
-    const rot = angle + (hashSeed(i * 11.3) - 0.5) * 1.25;
+  // Draw 196 overlapping veined tropical leaflets from deep interior core outward to sunlit outer tips
+  const leaves: Array<{
+    lx: number;
+    ly: number;
+    len: number;
+    wid: number;
+    rot: number;
+    depthFrac: number;
+    seed: number;
+  }> = [];
 
-    // Brighter sunlit leaves toward top/outer edges, deeper shadow leaves toward core
-    const depthFrac = Math.min(1, Math.max(0, radial / 106 + (128 - ly) / 290 + 0.12));
+  for (let i = 0; i < 196; i++) {
+    const radial = Math.sqrt(hashSeed(i * 4.7 + 0.2)) * 204;
+    const angle = hashSeed(i * 9.3 + 1.4) * Math.PI * 2;
+    const lx = half + Math.cos(angle) * radial;
+    const ly = half + Math.sin(angle) * radial;
+    const len = 32 + hashSeed(i * 6.1 + 2.7) * 44;
+    const wid = 13 + hashSeed(i * 8.9 + 3.1) * 16;
+    const rot = angle + (hashSeed(i * 11.3) - 0.5) * 1.15;
+    const depthFrac = Math.min(1, Math.max(0, radial / 210 + (half - ly) / 560 + 0.08));
+    leaves.push({ lx, ly, len, wid, rot, depthFrac, seed: i });
+  }
+
+  // Paint darker inner shadow leaves first, bright sunlit veined leaves on top
+  leaves.sort((a, b) => a.depthFrac - b.depthFrac);
+
+  for (const lf of leaves) {
     const colIdx = Math.min(
-      leafColors.length - 1,
-      Math.max(0, Math.floor(depthFrac * (leafColors.length - 1) + hashSeed(i * 3.1) * 1.1)),
+      leafPalette.length - 1,
+      Math.max(0, Math.floor(lf.depthFrac * (leafPalette.length - 1) + hashSeed(lf.seed * 3.1) * 1.1)),
     );
+    const pal = leafPalette[colIdx];
 
     ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(rot);
-    ctx.fillStyle = leafColors[colIdx];
+    ctx.translate(lf.lx, lf.ly);
+    ctx.rotate(lf.rot);
+
+    // Subtle directional sunlit gradient across leaf blade
+    const grad = ctx.createLinearGradient(-lf.len * 0.45, -lf.wid * 0.6, lf.len * 0.55, lf.wid * 0.6);
+    grad.addColorStop(0, pal.base);
+    grad.addColorStop(0.62, pal.lit);
+    grad.addColorStop(1, pal.base);
+
+    // Organic tropical pointed leaf silhouette with subtle drip-tip
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.moveTo(-leafLen * 0.45, 0);
-    ctx.quadraticCurveTo(0, -leafWid, leafLen * 0.55, 0);
-    ctx.quadraticCurveTo(0, leafWid, -leafLen * 0.45, 0);
+    ctx.moveTo(-lf.len * 0.46, 0);
+    ctx.bezierCurveTo(-lf.len * 0.14, -lf.wid * 1.08, lf.len * 0.26, -lf.wid * 0.88, lf.len * 0.58, 0);
+    ctx.bezierCurveTo(lf.len * 0.26, lf.wid * 0.88, -lf.len * 0.14, lf.wid * 1.08, -lf.len * 0.46, 0);
     ctx.closePath();
     ctx.fill();
 
-    // Subtle shadowed leaf underside rim + organic midrib vein
-    ctx.strokeStyle = 'rgba(10, 24, 12, 0.26)';
-    ctx.lineWidth = 0.9;
+    // Crisp darker organic leaf rim for natural separation between stacked leaves
+    ctx.strokeStyle = 'rgba(6, 22, 10, 0.34)';
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(176, 212, 124, 0.20)';
-    ctx.lineWidth = 1.0;
+    // Glossy sunlit top-lobe sheen (captures humid Santo Domingo rainforest leaf luster)
+    if (lf.depthFrac > 0.32) {
+      ctx.fillStyle = 'rgba(218, 255, 174, 0.12)';
+      ctx.beginPath();
+      ctx.ellipse(lf.len * 0.04, -lf.wid * 0.26, lf.len * 0.28, lf.wid * 0.24, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Prominent central midrib vein
+    ctx.strokeStyle = pal.vein;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-leafLen * 0.35, 0);
-    ctx.lineTo(leafLen * 0.42, 0);
+    ctx.moveTo(-lf.len * 0.42, 0);
+    ctx.quadraticCurveTo(lf.len * 0.05, -lf.wid * 0.04, lf.len * 0.49, 0);
     ctx.stroke();
+
+    // Fine pinnate lateral veins radiating toward tip
+    ctx.lineWidth = 0.85;
+    for (let v = -2; v <= 3; v++) {
+      const vx = lf.len * (v * 0.13);
+      const span = Math.max(0.25, 1 - Math.abs(v - 0.3) * 0.24) * lf.wid * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(vx, 0);
+      ctx.quadraticCurveTo(vx + lf.len * 0.07, -span * 0.55, vx + lf.len * 0.14, -span);
+      ctx.moveTo(vx, 0);
+      ctx.quadraticCurveTo(vx + lf.len * 0.07, span * 0.55, vx + lf.len * 0.14, span);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 
@@ -1757,7 +2316,289 @@ function createFoliageCanopyAlphaTexture(maxAniso: number): THREE.CanvasTexture 
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, maxAniso);
   tex.needsUpdate = true;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
+}
+
+/**
+ * Ultra-detailed 512x512 broad tropical veined leaf texture (bijao / platanillo / oreja de elefante)
+ * modeled directly after the glossy deeply-veined emerald leaves along Santo Domingo's
+ * Sendero Ecológico del Río Pove: bright pale-lime central midrib, corrugated pinnate lateral
+ * veins with subtle groove shadows, undulating margin, drip-tip, and young lime-green shoots.
+ */
+function createBroadTropicalLeafAlphaTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const [c, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+
+  // Helper to paint a high-detail veined broad tropical leaf at (cx, baseY) rising upward
+  const paintBroadLeaf = (
+    cx: number,
+    baseY: number,
+    length: number,
+    halfWidth: number,
+    rot: number,
+    palette: {
+      deep: string;
+      mid: string;
+      bright: string;
+      midrib: string;
+      vein: string;
+      groove: string;
+    },
+    veinPairs: number,
+  ) => {
+    ctx.save();
+    ctx.translate(cx, baseY);
+    ctx.rotate(rot);
+
+    // Petiole / fleshy green leaf stem at base
+    ctx.strokeStyle = palette.midrib;
+    ctx.lineWidth = Math.max(5, halfWidth * 0.11);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 26);
+    ctx.lineTo(0, -length * 0.06);
+    ctx.stroke();
+
+    // Organic slightly undulating broad elliptic-ovate leaf outline
+    const buildLeafPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(
+        -halfWidth * 0.72,
+        -length * 0.06,
+        -halfWidth * 1.08,
+        -length * 0.36,
+        -halfWidth * 0.96,
+        -length * 0.62,
+      );
+      ctx.bezierCurveTo(
+        -halfWidth * 0.84,
+        -length * 0.84,
+        -halfWidth * 0.32,
+        -length * 0.94,
+        0,
+        -length,
+      );
+      ctx.bezierCurveTo(
+        halfWidth * 0.32,
+        -length * 0.94,
+        halfWidth * 0.86,
+        -length * 0.82,
+        halfWidth * 0.96,
+        -length * 0.60,
+      );
+      ctx.bezierCurveTo(
+        halfWidth * 1.08,
+        -length * 0.34,
+        halfWidth * 0.70,
+        -length * 0.06,
+        0,
+        0,
+      );
+      ctx.closePath();
+    };
+
+    // Rich sunlit emerald-to-jade gradient across the lamina
+    const grad = ctx.createLinearGradient(-halfWidth, -length * 0.25, halfWidth * 0.8, -length * 0.85);
+    grad.addColorStop(0, palette.deep);
+    grad.addColorStop(0.45, palette.mid);
+    grad.addColorStop(0.82, palette.bright);
+    grad.addColorStop(1, palette.mid);
+
+    buildLeafPath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Clip interior venation & glossy specular highlights to exact leaf silhouette
+    ctx.save();
+    buildLeafPath();
+    ctx.clip();
+
+    // Soft longitudinal shading fold along right half of the midrib for 3D depth
+    const foldGrad = ctx.createLinearGradient(-halfWidth, 0, halfWidth, 0);
+    foldGrad.addColorStop(0, 'rgba(6, 36, 16, 0.22)');
+    foldGrad.addColorStop(0.46, 'rgba(180, 255, 168, 0.14)');
+    foldGrad.addColorStop(0.50, 'rgba(12, 48, 22, 0.24)');
+    foldGrad.addColorStop(0.56, 'rgba(205, 255, 175, 0.18)');
+    foldGrad.addColorStop(1, 'rgba(4, 28, 12, 0.26)');
+    ctx.fillStyle = foldGrad;
+    ctx.fillRect(-halfWidth * 1.2, -length * 1.05, halfWidth * 2.4, length * 1.15);
+
+    // Corrugated pinnate lateral veins (dark crease shadow + crisp pale lime raised vein)
+    for (let i = 1; i <= veinPairs; i++) {
+      const t = i / (veinPairs + 1.15);
+      const y0 = -length * (0.06 + t * 0.85);
+      const widthEnv = Math.sin(Math.pow(t, 0.82) * Math.PI);
+      const reach = halfWidth * (0.34 + 0.72 * widthEnv);
+      const sweep = length * (0.075 + 0.055 * (1 - t));
+
+      for (const side of [-1, 1]) {
+        // Subtle shadow groove underneath each lateral vein
+        ctx.strokeStyle = palette.groove;
+        ctx.lineWidth = Math.max(2.0, 4.4 * (1 - t * 0.45));
+        ctx.beginPath();
+        ctx.moveTo(0, y0 + 2.5);
+        ctx.quadraticCurveTo(
+          side * reach * 0.56,
+          y0 - sweep * 0.32 + 2.5,
+          side * reach,
+          y0 - sweep + 2.5,
+        );
+        ctx.stroke();
+
+        // Raised pale lime-emerald vein ridge
+        ctx.strokeStyle = palette.vein;
+        ctx.lineWidth = Math.max(1.2, 2.8 * (1 - t * 0.5));
+        ctx.beginPath();
+        ctx.moveTo(0, y0);
+        ctx.quadraticCurveTo(
+          side * reach * 0.56,
+          y0 - sweep * 0.36,
+          side * reach,
+          y0 - sweep,
+        );
+        ctx.stroke();
+      }
+    }
+
+    // Micro tropical wax specular sheen on upper curved lobes
+    const sheen = ctx.createRadialGradient(
+      -halfWidth * 0.34,
+      -length * 0.52,
+      8,
+      -halfWidth * 0.34,
+      -length * 0.52,
+      halfWidth * 0.65,
+    );
+    sheen.addColorStop(0, 'rgba(224, 255, 206, 0.24)');
+    sheen.addColorStop(1, 'rgba(224, 255, 206, 0.0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(-halfWidth * 1.2, -length * 1.05, halfWidth * 2.4, length * 1.15);
+
+    // Prominent tapering pale-lime central midrib
+    ctx.strokeStyle = palette.groove;
+    ctx.lineWidth = Math.max(4, halfWidth * 0.095);
+    ctx.beginPath();
+    ctx.moveTo(2, 4);
+    ctx.quadraticCurveTo(-2, -length * 0.48, 0, -length * 0.96);
+    ctx.stroke();
+
+    for (let seg = 0; seg < 14; seg++) {
+      const t0 = seg / 14;
+      const t1 = (seg + 1) / 14;
+      const yA = -length * t0 * 0.96;
+      const yB = -length * t1 * 0.96;
+      ctx.strokeStyle = palette.midrib;
+      ctx.lineWidth = Math.max(1.4, (halfWidth * 0.082) * (1 - t0 * 0.78));
+      ctx.beginPath();
+      ctx.moveTo(Math.sin(t0 * Math.PI) * -2, yA);
+      ctx.lineTo(Math.sin(t1 * Math.PI) * -2, yB);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Clean crisp botanical outline edge
+    buildLeafPath();
+    ctx.strokeStyle = 'rgba(8, 38, 16, 0.55)';
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  // Back flanking broad emerald leaves for natural bushy fullness
+  paintBroadLeaf(
+    180,
+    476,
+    330,
+    98,
+    -0.36,
+    {
+      deep: '#0b441f',
+      mid: '#146b2e',
+      bright: '#228e3c',
+      midrib: '#9ce062',
+      vein: 'rgba(154, 224, 108, 0.55)',
+      groove: 'rgba(5, 34, 15, 0.36)',
+    },
+    10,
+  );
+  paintBroadLeaf(
+    336,
+    474,
+    318,
+    94,
+    0.38,
+    {
+      deep: '#0e4c21',
+      mid: '#1b7a33',
+      bright: '#2ca143',
+      midrib: '#a6e668',
+      vein: 'rgba(164, 232, 112, 0.55)',
+      groove: 'rgba(5, 36, 15, 0.36)',
+    },
+    10,
+  );
+
+  // Hero central broad deeply-veined Sendero Ecológico emerald leaf
+  paintBroadLeaf(
+    256,
+    486,
+    442,
+    134,
+    0.02,
+    {
+      deep: '#0a5b28',
+      mid: '#16873b',
+      bright: '#29b44e',
+      midrib: '#b8f078',
+      vein: 'rgba(176, 240, 128, 0.64)',
+      groove: 'rgba(6, 46, 19, 0.40)',
+    },
+    13,
+  );
+
+  // Bright sunlit chartreuse-lime young leaflets peeking at the base (just like the Río Pove photo)
+  paintBroadLeaf(
+    344,
+    488,
+    185,
+    56,
+    0.58,
+    {
+      deep: '#417e1b',
+      mid: '#67ab25',
+      bright: '#92cf38',
+      midrib: '#d7f888',
+      vein: 'rgba(210, 246, 124, 0.62)',
+      groove: 'rgba(38, 72, 14, 0.32)',
+    },
+    8,
+  );
+  paintBroadLeaf(
+    166,
+    492,
+    168,
+    52,
+    -0.55,
+    {
+      deep: '#387419',
+      mid: '#5a9d24',
+      bright: '#84c436',
+      midrib: '#ccf480',
+      vein: 'rgba(198, 242, 118, 0.58)',
+      groove: 'rgba(30, 64, 14, 0.32)',
+    },
+    7,
+  );
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAniso);
+  tex.needsUpdate = true;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 /**
@@ -1846,9 +2687,11 @@ function createWeatheredConcreteTexture(
   hctx.strokeRect(1, 1, 254, 126);
   hctx.strokeRect(1, 128, 254, 126);
 
+  const normalTex = createNormalMapFromHeightCanvas(h, 2.0, maxAniso, 2, 2, true);
+  releaseScratchCanvas(h);
   return [
     finalizeTexture(c, maxAniso, true, 2, 2, true),
-    createNormalMapFromHeightCanvas(h, 2.0, maxAniso, 2, 2, true),
+    normalTex,
   ];
 }
 
@@ -1892,9 +2735,11 @@ function createRiverbedStoneTexture(maxAniso: number): [THREE.CanvasTexture, THR
     ctx.fill();
   }
 
+  const normalTex = createNormalMapFromHeightCanvas(h, 2.8, maxAniso, 2, 2, true);
+  releaseScratchCanvas(h);
   return [
     finalizeTexture(c, maxAniso, true, 2, 2, true),
-    createNormalMapFromHeightCanvas(h, 2.8, maxAniso, 2, 2, true),
+    normalTex,
   ];
 }
 
@@ -1904,7 +2749,7 @@ function createFallbackGroundTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return releaseCanvasAfterGpuUpload(tex);
 }
 
 /**
@@ -2280,6 +3125,95 @@ function createCurbYellowBlackTexture(maxAniso: number): THREE.CanvasTexture {
 }
 
 /**
+ * Supermaxi Santo Domingo (Av. Quito) signature charcoal-steel entrance grid with translucent
+ * frosted square panels and bold bright-red "SUPERMAXI" signage (matching real photo).
+ */
+function createSupermaxiFacadeTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 256);
+  // Charcoal steel frame base
+  ctx.fillStyle = '#272c34';
+  ctx.fillRect(0, 0, 512, 256);
+
+  // 8×3 architectural grid of frosted light-grey & muted slate panels
+  const cols = 8;
+  const rows = 3;
+  const cellW = 512 / cols;
+  const cellH = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const shade = (r + col) % 3 === 0 ? '#a7aab3' : (r * 3 + col) % 2 === 0 ? '#979ba4' : '#b7bac3';
+      ctx.fillStyle = shade;
+      ctx.fillRect(col * cellW + 4, r * cellH + 4, cellW - 8, cellH - 8);
+      // Subtle translucent bevel
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.fillRect(col * cellW + 4, r * cellH + 4, cellW - 8, 6);
+    }
+  }
+
+  // Deep drop shadow + iconic bold red "SUPERMAXI" lettering across center
+  ctx.font = '900 72px "Arial Black", Impact, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+  ctx.fillText('SUPERMAXI', 259, 132);
+  ctx.fillStyle = '#dc0a14';
+  ctx.fillText('SUPERMAXI', 256, 128);
+  ctx.strokeStyle = '#7f1d1d';
+  ctx.lineWidth = 2;
+  ctx.strokeText('SUPERMAXI', 256, 128);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Black LED street gantry sign reading "EPMT-SD" beside Parque Zaracay (matching wiki_2_Parque_Zaracay.jpg).
+ */
+function createEpmtSdSignTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 64);
+  ctx.fillStyle = '#181c24';
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(3, 3, 250, 58);
+
+  // Glowing LED blue/white matrix text
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '900 34px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('EPMT-SD', 128, 33);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.font = '900 32px "Courier New", monospace';
+  ctx.fillText('EPMT-SD', 128, 33);
+
+  return finalizeTexture(c, maxAniso, true);
+}
+
+/**
+ * Vertical natural golden bamboo / timber slats fascia panel under Sendero Ecológico Río Pove boardwalk.
+ */
+function createBambooFasciaTexture(maxAniso: number): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 128);
+  ctx.fillStyle = '#b4874b';
+  ctx.fillRect(0, 0, 256, 128);
+
+  const slatW = 16;
+  for (let i = 0; i < 16; i++) {
+    const x = i * slatW;
+    const tone = 0.85 + hashSeed(i * 19.7) * 0.28;
+    ctx.fillStyle = `rgb(${Math.round(202 * tone)}, ${Math.round(156 * tone)}, ${Math.round(92 * tone)})`;
+    ctx.fillRect(x + 1, 0, slatW - 2.5, 128);
+    // Bamboo vertical highlight
+    ctx.fillStyle = 'rgba(255, 245, 220, 0.22)';
+    ctx.fillRect(x + 4, 0, 3, 128);
+    // Dark seam between slats
+    ctx.fillStyle = '#3b2614';
+    ctx.fillRect(x + slatW - 1.8, 0, 1.8, 128);
+  }
+  return finalizeTexture(c, maxAniso, true, 3, 1, false);
+}
+
+/**
  * Seamless 512x512 multi-scale turbulent river ripple heightfield -> Sobel tangent-space normal map.
  * Tileable via periodic trigonometric harmonics + wrapped soft wavelets so scrolling river water
  * has authentic crisp ripples, capillary wavelets, and directional current structure with zero seams.
@@ -2312,7 +3246,9 @@ function createWaterNormalTexture(maxAniso: number): THREE.CanvasTexture {
     }
   }
   hCtx.putImageData(img, 0, 0);
-  return createNormalMapFromHeightCanvas(hCanv, 3.2, maxAniso, 1, 1, true);
+  const normalTex = createNormalMapFromHeightCanvas(hCanv, 3.2, maxAniso, 1, 1, true);
+  releaseScratchCanvas(hCanv);
+  return normalTex;
 }
 
 /**
@@ -2362,35 +3298,41 @@ function createWaterFoamTexture(maxAniso: number): THREE.CanvasTexture {
 }
 
 /**
- * Seamless 512x512 lush Chocó-Andino multi-blade tropical grass, moss & clover meadow texture
- * blended over green satellite orthophoto zones so parks and riverbanks show real grass grain
- * instead of blurry GPS map pixels.
+ * Seamless 512x512 photographic Santo Domingo broad-blade tropical grass turf (grama tropical)
+ * plus matching Sobel normal map. Features deep shaded root/soil cavities, thousands of
+ * criss-crossing tapered broad grass blades in rich chartreuse-emerald tones, crisp sunlit
+ * tips, and subtle dry organic thatch strands so lawns and riverbanks read with close-up detail.
  */
-function createGrassTurfTexture(maxAniso: number): THREE.CanvasTexture {
+function createGrassTurfTextures(
+  maxAniso: number,
+): [THREE.CanvasTexture, THREE.CanvasTexture] {
   const size = 512;
   const [c, ctx] = makeCanvas(size, size);
+  const [hCanvas, hCtx] = makeCanvas(size, size);
 
-  // Rich damp tropical soil-and-meadow base
-  ctx.fillStyle = '#365429';
+  // Deep shaded organic soil & dark grass-root cavity base
+  ctx.fillStyle = '#1d3312';
   ctx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#242424';
+  hCtx.fillRect(0, 0, size, size);
 
-  // Soft organic lawn patches (clover, sunlit meadow, shaded damp grass)
-  for (let i = 0; i < 65; i++) {
+  // Subtle tileable sunlit/shaded turf micro-mottling
+  for (let i = 0; i < 55; i++) {
     const x = hashSeed(i * 6.1 + 0.7) * size;
     const y = hashSeed(i * 11.3 + 1.9) * size;
-    const rad = 28 + hashSeed(i * 3.9) * 66;
+    const rad = 32 + hashSeed(i * 3.9) * 74;
     const pick = i % 3;
     const col =
       pick === 0
-        ? 'rgba(72, 108, 46, 0.34)'
+        ? 'rgba(54, 102, 26, 0.26)'
         : pick === 1
-          ? 'rgba(42, 68, 30, 0.36)'
-          : 'rgba(92, 124, 54, 0.24)';
+          ? 'rgba(20, 42, 12, 0.34)'
+          : 'rgba(84, 134, 34, 0.22)';
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
         const g = ctx.createRadialGradient(x + ox, y + oy, 4, x + ox, y + oy, rad);
         g.addColorStop(0, col);
-        g.addColorStop(1, 'rgba(54, 84, 41, 0)');
+        g.addColorStop(1, 'rgba(34, 62, 18, 0)');
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(x + ox, y + oy, rad, 0, Math.PI * 2);
@@ -2399,22 +3341,148 @@ function createGrassTurfTexture(maxAniso: number): THREE.CanvasTexture {
     }
   }
 
-  // Thousands of crisp individual tropical grass blades with natural highlights & dark root shadows
-  const bladeTones = ['#2c4a20', '#3d6329', '#4f7a32', '#648e3c', '#769f47', '#355726'];
-  for (let i = 0; i < 6200; i++) {
-    const x = hashSeed(i * 4.3 + 0.5) * size;
-    const y = hashSeed(i * 8.7 + 2.1) * size;
-    const len = 5 + hashSeed(i * 2.9) * 11;
-    const ang = -Math.PI * 0.5 + (hashSeed(i * 12.1) - 0.5) * 1.4;
-    ctx.strokeStyle = bladeTones[i % bladeTones.length];
-    ctx.lineWidth = 0.9 + hashSeed(i * 5.3) * 1.2;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    ctx.stroke();
+  // Helper to paint tile-wrapped tapered curved broad grass blades across 3 depth layers
+  const drawBladeWrapped = (
+    x: number,
+    y: number,
+    len: number,
+    wid: number,
+    ang: number,
+    curve: number,
+    baseCol: string,
+    tipCol: string,
+    heightTone: string,
+  ) => {
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const perpX = -sinA;
+    const perpY = cosA;
+
+    const midX = cosA * len * 0.55 + perpX * curve;
+    const midY = sinA * len * 0.55 + perpY * curve;
+    const tipX = cosA * len + perpX * curve * 1.45;
+    const tipY = sinA * len + perpY * curve * 1.45;
+
+    const offsetsX = x < 24 ? [0, size] : x > size - 24 ? [0, -size] : [0];
+    const offsetsY = y < 24 ? [0, size] : y > size - 24 ? [0, -size] : [0];
+
+    for (const ox of offsetsX) {
+      for (const oy of offsetsY) {
+        const bx = x + ox;
+        const by = y + oy;
+
+        // Subtle root-shadow drop underneath upper blades for crisp depth separation
+        ctx.fillStyle = 'rgba(12, 24, 8, 0.32)';
+        ctx.beginPath();
+        ctx.moveTo(bx - perpX * wid * 0.55 + 1.2, by - perpY * wid * 0.55 + 1.5);
+        ctx.quadraticCurveTo(
+          bx + midX - perpX * wid * 0.32 + 1.2,
+          by + midY - perpY * wid * 0.32 + 1.5,
+          bx + tipX + 1.2,
+          by + tipY + 1.5,
+        );
+        ctx.quadraticCurveTo(
+          bx + midX + perpX * wid * 0.32 + 1.2,
+          by + midY + perpY * wid * 0.32 + 1.5,
+          bx + perpX * wid * 0.55 + 1.2,
+          by + perpY * wid * 0.55 + 1.5,
+        );
+        ctx.closePath();
+        ctx.fill();
+
+        const g = ctx.createLinearGradient(bx, by, bx + tipX, by + tipY);
+        g.addColorStop(0, baseCol);
+        g.addColorStop(1, tipCol);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(bx - perpX * wid * 0.55, by - perpY * wid * 0.55);
+        ctx.quadraticCurveTo(
+          bx + midX - perpX * wid * 0.35,
+          by + midY - perpY * wid * 0.35,
+          bx + tipX,
+          by + tipY,
+        );
+        ctx.quadraticCurveTo(
+          bx + midX + perpX * wid * 0.35,
+          by + midY + perpY * wid * 0.35,
+          bx + perpX * wid * 0.55,
+          by + perpY * wid * 0.55,
+        );
+        ctx.closePath();
+        ctx.fill();
+
+        // Matching heightfield stroke for realistic blade-level normal map
+        hCtx.strokeStyle = heightTone;
+        hCtx.lineWidth = Math.max(1.2, wid * 0.85);
+        hCtx.beginPath();
+        hCtx.moveTo(bx, by);
+        hCtx.quadraticCurveTo(bx + midX, by + midY, bx + tipX, by + tipY);
+        hCtx.stroke();
+      }
+    }
+  };
+
+  // Layer 1 (2400 deep-shaded under-blades creating dense matted carpet & dark pockets)
+  const deepPairs: Array<[string, string]> = [
+    ['#1b3511', '#2d5719'],
+    ['#214014', '#38681d'],
+    ['#274917', '#3f7321'],
+  ];
+  for (let i = 0; i < 2400; i++) {
+    const x = hashSeed(i * 3.71 + 0.3) * size;
+    const y = hashSeed(i * 7.13 + 1.7) * size;
+    const len = 10 + hashSeed(i * 2.19) * 14;
+    const wid = 2.6 + hashSeed(i * 5.41) * 1.8;
+    const ang = hashSeed(i * 11.73) * Math.PI * 2;
+    const curve = (hashSeed(i * 13.1) - 0.5) * 4.5;
+    const pair = deepPairs[i % deepPairs.length];
+    drawBladeWrapped(x, y, len, wid, ang, curve, pair[0], pair[1], '#646464');
   }
 
-  return finalizeTexture(c, maxAniso, true, 1, 1, true);
+  // Layer 2 (3200 mid-canopy broad fresh Santo Domingo grass blades + ~3.5% organic dry thatch)
+  const midPairs: Array<[string, string]> = [
+    ['#2f5d1a', '#559528'],
+    ['#396f1e', '#66aa2e'],
+    ['#427e22', '#73b934'],
+    ['#36681d', '#5ea12b'],
+    ['#488725', '#7ec23a'],
+  ];
+  for (let i = 0; i < 3200; i++) {
+    const seed = i + 3000;
+    const x = hashSeed(seed * 4.31 + 0.5) * size;
+    const y = hashSeed(seed * 8.77 + 2.1) * size;
+    const len = 11 + hashSeed(seed * 2.93) * 16;
+    const wid = 2.4 + hashSeed(seed * 5.31) * 1.9;
+    const ang = hashSeed(seed * 12.19) * Math.PI * 2;
+    const curve = (hashSeed(seed * 15.7) - 0.5) * 5.2;
+    const isDryStraw = hashSeed(seed * 19.3) < 0.038;
+    const pair = isDryStraw ? ['#6e693e', '#aba268'] : midPairs[i % midPairs.length];
+    drawBladeWrapped(x, y, len, wid, ang, curve, pair[0], pair[1], '#a8a8a8');
+  }
+
+  // Layer 3 (1850 bright sunlit chartreuse-lime upper grass tips & central rib highlights)
+  const topPairs: Array<[string, string]> = [
+    ['#4e8e26', '#86cb3e'],
+    ['#5aa02b', '#98d94c'],
+    ['#63ab30', '#a7e35a'],
+    ['#448222', '#7ac037'],
+  ];
+  for (let i = 0; i < 1850; i++) {
+    const seed = i + 7000;
+    const x = hashSeed(seed * 5.17 + 1.1) * size;
+    const y = hashSeed(seed * 9.43 + 3.3) * size;
+    const len = 9 + hashSeed(seed * 3.11) * 14;
+    const wid = 1.9 + hashSeed(seed * 6.23) * 1.6;
+    const ang = hashSeed(seed * 14.37) * Math.PI * 2;
+    const curve = (hashSeed(seed * 17.9) - 0.5) * 5.4;
+    const pair = topPairs[i % topPairs.length];
+    drawBladeWrapped(x, y, len, wid, ang, curve, pair[0], pair[1], '#efefef');
+  }
+
+  const albedoTex = finalizeTexture(c, maxAniso, true, 1, 1, true);
+  const normalTex = createNormalMapFromHeightCanvas(hCanvas, 2.6, maxAniso);
+  releaseScratchCanvas(hCanvas);
+  return [albedoTex, normalTex];
 }
 
 export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextureBundle {
@@ -2447,12 +3515,13 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const busEjecutransFront = createBusEjecutransFrontTexture(maxAnisotropy);
   const busEjecutransRoof = createBusEjecutransRoofTexture(maxAnisotropy);
   const foliageCanopyAlpha = createFoliageCanopyAlphaTexture(maxAnisotropy);
+  const broadTropicalLeafAlpha = createBroadTropicalLeafAlphaTexture(maxAnisotropy);
   const [treeBark, treeBarkBump, barkNormal] = createTreeBarkTextures(maxAnisotropy);
   const [concreteWeathered, concreteNormal] = createWeatheredConcreteTexture(maxAnisotropy);
   const [riverbedStone, riverbedNormal] = createRiverbedStoneTexture(maxAnisotropy);
   const waterNormal = createWaterNormalTexture(maxAnisotropy);
   const waterFoam = createWaterFoamTexture(maxAnisotropy);
-  const grassTurf = createGrassTurfTexture(maxAnisotropy);
+  const [grassTurf, grassTurfNormal] = createGrassTurfTextures(maxAnisotropy);
   const contactShadowSoft = createSoftContactShadowTexture();
   const sunGlow = createSunGlowTexture();
   const cloudPuffSoft = createCloudPuffSoftTexture();
@@ -2466,6 +3535,16 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
   const granizadosBanner = createGranizadosBannerTexture(maxAnisotropy);
   const woodBoardwalk = createWoodBoardwalkTexture(maxAnisotropy);
   const curbYellowBlack = createCurbYellowBlackTexture(maxAnisotropy);
+  const terracottaPaver = createTerracottaPaverTexture(maxAnisotropy);
+  const plazaArtistaBanner = createPlazaArtistaBannerTexture(maxAnisotropy);
+  const muralParqueLineal = createMuralParqueLinealTexture(maxAnisotropy);
+  const muralTaludGalapagos = createMuralTaludGalapagosTexture(maxAnisotropy);
+  const fybecaFacade = createFybecaFacadeTexture(maxAnisotropy);
+  const digitalPhotoFacade = createDigitalPhotoFacadeTexture(maxAnisotropy);
+  const comandatoFacade = createComandatoFacadeTexture(maxAnisotropy);
+  const supermaxiFacade = createSupermaxiFacadeTexture(maxAnisotropy);
+  const epmtSdSign = createEpmtSdSignTexture(maxAnisotropy);
+  const bambooFascia = createBambooFasciaTexture(maxAnisotropy);
   const npcFaces = createNpcFaceTextures(maxAnisotropy);
 
   const all: THREE.Texture[] = [
@@ -2504,6 +3583,7 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     busEjecutransFront,
     busEjecutransRoof,
     foliageCanopyAlpha,
+    broadTropicalLeafAlpha,
     treeBark,
     treeBarkBump,
     barkNormal,
@@ -2514,6 +3594,7 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     waterNormal,
     waterFoam,
     grassTurf,
+    grassTurfNormal,
     contactShadowSoft,
     sunGlow,
     cloudPuffSoft,
@@ -2527,6 +3608,16 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     granizadosBanner,
     woodBoardwalk,
     curbYellowBlack,
+    terracottaPaver,
+    plazaArtistaBanner,
+    muralParqueLineal,
+    muralTaludGalapagos,
+    fybecaFacade,
+    digitalPhotoFacade,
+    comandatoFacade,
+    supermaxiFacade,
+    epmtSdSign,
+    bambooFascia,
     ...npcFaces,
   ];
 
@@ -2566,6 +3657,7 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     busEjecutransFront,
     busEjecutransRoof,
     foliageCanopyAlpha,
+    broadTropicalLeafAlpha,
     treeBark,
     treeBarkBump,
     barkNormal,
@@ -2576,6 +3668,7 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     waterNormal,
     waterFoam,
     grassTurf,
+    grassTurfNormal,
     contactShadowSoft,
     sunGlow,
     cloudPuffSoft,
@@ -2589,6 +3682,16 @@ export function createZaracayTextureBundle(maxAnisotropy: number): ZaracayTextur
     granizadosBanner,
     woodBoardwalk,
     curbYellowBlack,
+    terracottaPaver,
+    plazaArtistaBanner,
+    muralParqueLineal,
+    muralTaludGalapagos,
+    fybecaFacade,
+    digitalPhotoFacade,
+    comandatoFacade,
+    supermaxiFacade,
+    epmtSdSign,
+    bambooFascia,
     npcFaces,
     dispose: () => {
       for (const tex of all) {

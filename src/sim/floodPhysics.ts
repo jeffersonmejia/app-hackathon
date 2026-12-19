@@ -107,27 +107,24 @@ export function isVehicleSweptByFlood(
 }
 
 /**
- * Evaluates riverbank tree elastic bending & root-plate uprooting under hydrodynamic drag.
- * In Normal conditions (depth ~ 0 on banks), trees remain 100% upright.
- * Under severe flood surge (El Niño Mod/Fuerte), saturated riverbank trees bend and uproot into the current.
+ * Evaluates gentle elastic bending of rooted riverbank trees under floodwater flow.
+ * Mature riparian trees remain firmly rooted (never uprooted or swept away) and exhibit
+ * only subtle elastic sway when water reaches their lower trunks.
  */
 export function evaluateTreeHydraulicResponse(
   depthM: number,
   riverRiseM: number,
   rootResistance = 1.0,
 ): TreeHydraulicResponse {
-  if (depthM <= 0.08 || riverRiseM < 1.65) {
+  if (depthM <= 0.12 || riverRiseM < 1.55) {
     return { leanRad: 0, uprooted: false };
   }
   const metrics = computeHydrodynamicMetrics(depthM, riverRiseM);
-  const uprootThreshold = 5.2 * Math.max(0.65, rootResistance);
-  const ratio = metrics.dragIndexDv2 / uprootThreshold;
+  const stiffness = 12.0 * Math.max(0.75, rootResistance);
+  const ratio = Math.min(1, metrics.dragIndexDv2 / stiffness);
 
-  if (depthM >= 0.85 && ratio >= 1.0) {
-    return { leanRad: 1.38, uprooted: true };
-  }
-  // Elastic bending toward downstream direction as drag builds
-  const leanRad = Math.min(0.68, ratio * 0.52);
+  // Subtle realistic elastic sway only (~10 deg max), never uprooted or carried downstream
+  const leanRad = Math.min(0.18, ratio * 0.16);
   return { leanRad, uprooted: false };
 }
 
@@ -274,3 +271,63 @@ export function stepProgressiveConditions(
     settled,
   };
 }
+
+/**
+ * Evaluates effective Río Pove water level (riverRiseM) after hydraulic mitigation from
+ * constructed 3D containment works along Barrio Zaracay.
+ *
+ * - Sin obra (stage 0 / ninguna): full natural overflow.
+ * - Hormigón rígido: channels minor rains (< 1.85 m), but cracks/overtops under El Niño
+ *   hydrostatic uplift & volcanic-clay scour (>= 1.85 m -> fails to retain surge).
+ * - Gaviones PVC (stages 1–3): progressively absorbs basal scour & bypasses storm runoff.
+ * - Sistema Integral (stages 4–5 / integral_5_etapas): gabion walls + stormwater bypass
+ *   collectors + Waterplaza retention basin keep Río Pove strictly inside its channel
+ *   (<= 1.18 m at stage 4, <= 1.05 m at stage 5) with ZERO neighborhood overflow.
+ */
+export function computeMitigatedRiverRiseM(
+  rawRiverRiseM: number,
+  containmentStage: number,
+  structureMode: string = 'ninguna',
+): number {
+  const safeRaw = Math.max(0, rawRiverRiseM);
+
+  if (structureMode === 'hormigon_rigido') {
+    if (safeRaw >= 1.85) {
+      // Rigid concrete wall fractures & is undermined/overtopped under strong El Niño surge
+      return Number(safeRaw.toFixed(2));
+    }
+    return Number(Math.max(0.42, safeRaw - 0.35).toFixed(2));
+  }
+
+  if (structureMode === 'integral_5_etapas' || containmentStage >= 5) {
+    return Number(Math.min(0.88, Math.max(0.42, safeRaw * 0.30)).toFixed(2));
+  }
+
+  if (containmentStage === 4) {
+    return Number(Math.min(0.95, Math.max(0.45, safeRaw * 0.34)).toFixed(2));
+  }
+
+  if (containmentStage === 3) {
+    return Number(Math.max(0.48, safeRaw - 1.35).toFixed(2));
+  }
+
+  if (containmentStage === 2 || structureMode === 'gaviones_pvc') {
+    return Number(Math.max(0.48, safeRaw - 0.95).toFixed(2));
+  }
+
+  if (containmentStage === 1) {
+    return Number(Math.max(0.5, safeRaw - 0.55).toFixed(2));
+  }
+
+  return Number(safeRaw.toFixed(2));
+}
+
+/**
+ * Real urban public transit operating schedule in Santo Domingo de los Tsáchilas:
+ * Urban buses (Ejecutrans / Rumiñahui / Tsáchila) circulate ONLY from 05:30 to 19:00 (7:00 PM).
+ */
+export function isSantoDomingoBusOperatingHour(localHour: number): boolean {
+  const normalized = ((localHour % 24) + 24) % 24;
+  return normalized >= 5.5 && normalized < 19.0;
+}
+

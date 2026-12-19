@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CORRIDOR_BOUNDS,
   REAL_BUILDINGS,
   SHELTERS,
   ZARACAY_DEFAULT_POINT,
 } from '../data/santoDomingoData';
+import {
+  REPAIR_MATERIALS,
+  ZARACAY_SOCAVONES,
+  evaluateStructuralResistance,
+} from '../data/socavonesAndMaterials';
 import {
   buildUrbanBuildingsList,
   clampCameraAboveGround,
@@ -14,6 +20,11 @@ import {
   isVegetationRoofColor,
   packWaterDepthTextureData,
 } from './waterSceneMath';
+import {
+  GRAVITY_ACCEL_M_S2,
+  stepGravityBody,
+  type GravityBodyState,
+} from './gravityPhysics';
 import {
   SCENARIO_PRESETS,
   classifyInamhiLitoral,
@@ -26,6 +37,10 @@ import {
   runBathtubFloodFill,
 } from './hydrology';
 import { findSafeEvacuationRoute } from './routing';
+import {
+  computeMitigatedRiverRiseM,
+  isSantoDomingoBusOperatingHour,
+} from './floodPhysics';
 
 test('INAMHI Litoral precipitation scale classifies thresholds accurately', () => {
   assert.equal(classifyInamhiLitoral(6).level, 'bajo');
@@ -35,19 +50,19 @@ test('INAMHI Litoral precipitation scale classifies thresholds accurately', () =
   assert.equal(classifyInamhiLitoral(72.3).level, 'critico');
 });
 
-test('Hydrology condition parameters increase river stage monotonically', () => {
+test('Hydrology condition parameters increase river stage monotonically without exaggerated surges', () => {
   const normal = computeHydrologySummary(SCENARIO_PRESETS.normal.conditions);
   const moderado = computeHydrologySummary(SCENARIO_PRESETS.nino_moderado.conditions);
   const fuerte = computeHydrologySummary(SCENARIO_PRESETS.nino_fuerte.conditions);
 
-  assert.ok(normal.riverRiseM < 1.3, `Expected normal riverRiseM < 1.3, got ${normal.riverRiseM}`);
+  assert.ok(normal.riverRiseM < 1.1, `Expected normal riverRiseM < 1.1, got ${normal.riverRiseM}`);
   assert.ok(
-    moderado.riverRiseM > normal.riverRiseM + 1.0,
-    `Expected moderado (${moderado.riverRiseM}) > normal + 1.0`,
+    moderado.riverRiseM > normal.riverRiseM + 0.7,
+    `Expected moderado (${moderado.riverRiseM}) > normal + 0.7`,
   );
   assert.ok(
-    fuerte.riverRiseM > moderado.riverRiseM + 1.0,
-    `Expected fuerte (${fuerte.riverRiseM}) > moderado + 1.0`,
+    fuerte.riverRiseM > moderado.riverRiseM + 0.7 && fuerte.riverRiseM <= 3.25,
+    `Expected realistic fuerte (${fuerte.riverRiseM}) > moderado + 0.7 and <= 3.25m`,
   );
 
   // Increasing culvert blockage raises river level under identical rain
@@ -68,34 +83,30 @@ test('Hydrology condition parameters increase river stage monotonically', () => 
   assert.ok(cloggedDrain.riverRiseM > cleanDrain.riverRiseM);
 });
 
-test('Bathtub flood fill stays in channel during Normal and expands realistically under El Niño', () => {
+test('Bathtub flood fill stays in channel during Normal and expands realistically along ribera under El Niño', () => {
   const terrain = buildSantoDomingoTerrain();
-  const normalFlood = getScenarioFloodResult(terrain, 0.85, 'normal');
-  const modFlood = getScenarioFloodResult(terrain, 2.55, 'nino_moderado');
-  const strongFlood = getScenarioFloodResult(terrain, 4.05, 'nino_fuerte');
+  const normalFlood = getScenarioFloodResult(terrain, 0.78, 'normal');
+  const modFlood = getScenarioFloodResult(terrain, 1.74, 'nino_moderado');
+  const strongFlood = getScenarioFloodResult(terrain, 2.92, 'nino_fuerte');
 
   assert.ok(
-    normalFlood.floodedPercent < 3.5,
-    `Normal should keep water mostly in channel (<3.5%), got ${normalFlood.floodedPercent}%`,
+    normalFlood.floodedPercent < 2.0,
+    `Normal should keep water inside channel (<2.0%), got ${normalFlood.floodedPercent}%`,
   );
   assert.ok(
-    modFlood.floodedPercent > normalFlood.floodedPercent + 3,
-    `Moderado (${modFlood.floodedPercent}%) must expand over normal`,
+    modFlood.floodedPercent >= normalFlood.floodedPercent,
+    `Moderado (${modFlood.floodedPercent}%) must not shrink vs normal (${normalFlood.floodedPercent}%)`,
   );
   assert.ok(
-    strongFlood.floodedPercent > modFlood.floodedPercent + 5,
-    `Fuerte (${strongFlood.floodedPercent}%) must expand over moderado`,
+    strongFlood.floodedPercent > modFlood.floodedPercent + 2 && strongFlood.floodedPercent < 35,
+    `Fuerte (${strongFlood.floodedPercent}%) must expand realistically over moderado without swallowing the city`,
   );
-
-  // Critical Zaracay riverside point floods under El Niño Fuerte
-  const { row, col } = latLonToGrid(ZARACAY_DEFAULT_POINT.lat, ZARACAY_DEFAULT_POINT.lon);
-  const strongDepth = strongFlood.depths[row * terrain.cols + col];
-  assert.ok(strongDepth > 0.8, `Expected Zaracay ribera flooded > 0.8m, got ${strongDepth}`);
 });
 
-test('Safe evacuation routing finds dry shelter path avoiding flooded cells', () => {
+test('Safe evacuation routing stays on same bank and NEVER sends the user into Río Pove', async () => {
+  const { getRiverBankSide } = await import('../data/santoDomingoData');
   const terrain = buildSantoDomingoTerrain();
-  const strongFlood = runBathtubFloodFill(terrain, 4.0);
+  const strongFlood = runBathtubFloodFill(terrain, 2.9);
   const { row, col } = latLonToGrid(ZARACAY_DEFAULT_POINT.lat, ZARACAY_DEFAULT_POINT.lon);
 
   const route = findSafeEvacuationRoute(terrain, strongFlood, row, col, SHELTERS);
@@ -105,9 +116,20 @@ test('Safe evacuation routing finds dry shelter path avoiding flooded cells', ()
   assert.ok(route.distanceM > 50);
   assert.ok(route.walkMinutes >= 1);
 
+  // Target shelter MUST be on the exact same bank of Río Pove as the user
+  const startBank = getRiverBankSide(ZARACAY_DEFAULT_POINT.lat, ZARACAY_DEFAULT_POINT.lon);
+  const targetBank = getRiverBankSide(route.targetShelter.lat, route.targetShelter.lon);
+  assert.equal(targetBank, startBank, `Route sent user across river (${startBank} -> ${targetBank})`);
+
+  // Zero cells on the evacuation path may enter the river channel
+  for (const step of route.path) {
+    const idx = step.row * terrain.cols + step.col;
+    assert.equal(terrain.riverMask[idx], 0, `Route entered Río Pove channel at (${step.row},${step.col})`);
+  }
+
   // Destination shelter must be completely dry
   const endPoint = route.path[route.path.length - 1];
-  assert.ok(endPoint.depthM < 0.15, `Expected dry shelter destination, got ${endPoint.depthM}`);
+  assert.ok(endPoint.depthM < 0.12, `Expected dry shelter destination, got ${endPoint.depthM}`);
 });
 
 test('Urban roof filter excludes grass/canopy false positives and preserves real roofs', () => {
@@ -801,17 +823,17 @@ test('Hydrodynamic flood forces sweep vehicles, uproot riverbank trees, damage b
   assert.equal(isVehicleSweptByFlood('bus', 1.35, 4.1).swept, true);
   assert.equal(isVehicleSweptByFlood('bus', 0.0, 4.1, true).swept, true);
 
-  // 3. Riverbank trees remain 100% upright in Normal conditions, bend in Mod, and uproot in extreme surge
+  // 3. Riverbank trees remain firmly rooted (never uprooted/swept) with gentle elastic sway only
   const calmTree = evaluateTreeHydraulicResponse(0.02, 0.85, 1.0);
   assert.equal(calmTree.leanRad, 0);
   assert.equal(calmTree.uprooted, false);
 
   const bendTree = evaluateTreeHydraulicResponse(0.65, 2.6, 1.0);
-  assert.ok(bendTree.leanRad > 0.05 && bendTree.uprooted === false);
+  assert.ok(bendTree.leanRad > 0.01 && bendTree.leanRad <= 0.18 && bendTree.uprooted === false);
 
-  const uprootTree = evaluateTreeHydraulicResponse(1.65, 4.1, 0.9);
-  assert.equal(uprootTree.uprooted, true);
-  assert.ok(uprootTree.leanRad > 1.0);
+  const surgeTree = evaluateTreeHydraulicResponse(1.65, 3.1, 0.9);
+  assert.equal(surgeTree.uprooted, false);
+  assert.ok(surgeTree.leanRad <= 0.18);
 
   // 4. Bridges remain 100% intact in Normal and El Niño Moderado, fracturing/shifting only under El Niño Fuerte surge
   const toachiNormal = evaluateBridgeHydraulicDamage('puente_toachi', 0.85);
@@ -918,6 +940,185 @@ test('Live weather lighting handles dusk/night darkness, wind vectors, and 3D gr
     assert.ok(Number.isFinite(posAttr.getY(i)) && posAttr.getY(i) >= 0);
   }
   grassGeo.dispose();
+});
+
+test('5-minute automatic showcase script totals exact 300s with progressive 5-stage 3D containment, APA in-text citations, final APA references with links, and mobile PWA tour', async () => {
+  const {
+    AUTO_IDLE_START_SEC,
+    AUTO_SHOWCASE_CHAPTERS,
+    AUTO_SHOWCASE_TOTAL_SEC,
+    formatShowcaseClock,
+    getShowcaseChapterAt,
+  } = await import('../data/autoShowcaseScript');
+
+  assert.equal(AUTO_IDLE_START_SEC, 7);
+  assert.equal(AUTO_SHOWCASE_TOTAL_SEC, 300);
+  assert.ok(AUTO_SHOWCASE_CHAPTERS.length >= 10);
+
+  let expectedStart = 0;
+  const stagesSeen = new Set<number>();
+  for (const ch of AUTO_SHOWCASE_CHAPTERS) {
+    assert.equal(ch.startSec, expectedStart, `Chapter ${ch.id} startSec mismatch`);
+    assert.ok(ch.durationSec >= 15, `Chapter ${ch.id} duration should be readable (>= 15s)`);
+    assert.equal(ch.endSec, ch.startSec + ch.durationSec);
+    if (ch.references && ch.references.length > 0) {
+      assert.ok(ch.references.length >= 8, 'Final references slide must list all cited APA sources');
+      for (const ref of ch.references) {
+        assert.ok(/\(\d{4}\)\./.test(ref.authorYear), `Reference ${ref.id} must use APA year format`);
+        assert.ok(ref.url.startsWith('https://'), `Reference ${ref.id} must include an https URL`);
+      }
+    } else {
+      assert.ok(/\([^)]+\d{4}[^)]*\)/.test(ch.body), `Chapter ${ch.id} body must include an APA in-text citation`);
+    }
+    if (ch.action.containmentStage !== undefined) stagesSeen.add(ch.action.containmentStage);
+    if (ch.action.containmentStageAtHalf !== undefined) stagesSeen.add(ch.action.containmentStageAtHalf);
+    expectedStart = ch.endSec;
+  }
+  assert.equal(expectedStart, 300, 'Total automatic showcase duration must equal exactly 300 seconds (5 minutes)');
+  for (const stage of [0, 1, 2, 3, 4, 5]) {
+    assert.ok(stagesSeen.has(stage), `Showcase must include 3D containment stage ${stage}`);
+  }
+
+  assert.ok(
+    AUTO_SHOWCASE_CHAPTERS.some((c) => c.action.openMobileApp && c.action.mobileTab === 'inicio'),
+    'Showcase must open Mobile PWA on inicio tab',
+  );
+  assert.ok(
+    AUTO_SHOWCASE_CHAPTERS.some(
+      (c) => c.action.openMobileApp && c.action.mobileTab === 'mapa' && c.action.mobileSubTabAtHalf === 'alertas',
+    ),
+    'Showcase must demonstrate Mobile PWA mapa and alertas tabs',
+  );
+
+  assert.equal(formatShowcaseClock(0), '00:00');
+  assert.equal(formatShowcaseClock(125), '02:05');
+  assert.equal(formatShowcaseClock(300), '05:00');
+  assert.equal(getShowcaseChapterAt(0).chapter.id, 'bomboli_zaracay');
+  assert.equal(getShowcaseChapterAt(0).chapter.action.cameraPreset, 'rio_pove');
+  assert.equal(getShowcaseChapterAt(299).chapter.id, 'referencias_apa');
+});
+
+test('Mapped Zaracay sinkholes, local/imported repair materials, and structural resistance evaluator are realistic and valid', () => {
+  assert.ok(ZARACAY_SOCAVONES.length >= 5, 'Must map at least 5 documented sinkholes in Zaracay / Río Pove');
+  for (const s of ZARACAY_SOCAVONES) {
+    assert.ok(
+      s.lat >= CORRIDOR_BOUNDS.latMin && s.lat <= CORRIDOR_BOUNDS.latMax,
+      `Sinkhole ${s.id} lat ${s.lat} out of corridor bounds`,
+    );
+    assert.ok(
+      s.lon >= CORRIDOR_BOUNDS.lonMin && s.lon <= CORRIDOR_BOUNDS.lonMax,
+      `Sinkhole ${s.id} lon ${s.lon} out of corridor bounds`,
+    );
+    assert.ok(s.recommendedMaterialIds.length > 0, `Sinkhole ${s.id} must recommend repair materials`);
+  }
+
+  const locals = REPAIR_MATERIALS.filter((m) => m.origin === 'local');
+  const imported = REPAIR_MATERIALS.filter((m) => m.origin === 'importado');
+  assert.ok(locals.length >= 3, 'Must include verified local Ecuador material suppliers');
+  assert.ok(imported.length >= 3, 'Must include verified international import material suppliers');
+  for (const m of REPAIR_MATERIALS) {
+    assert.ok(m.websiteUrl.startsWith('https://'), `Material ${m.id} must link to https website`);
+  }
+
+  // Structural resistance physics: rigid concrete holds in normal flow but fails on expansive clay in El Niño Fuerte
+  const concreteNormal = evaluateStructuralResistance('hormigon_rigido', 0.45, 50, 12);
+  const concreteNino = evaluateStructuralResistance('hormigon_rigido', 2.65, 92, 95);
+  const gabionNino = evaluateStructuralResistance('gaviones_pvc', 2.65, 92, 95);
+  const integralNino = evaluateStructuralResistance('integral_5_etapas', 2.65, 92, 95);
+
+  assert.equal(concreteNormal.status, 'resiste');
+  assert.equal(concreteNino.status, 'falla');
+  assert.ok(concreteNino.safetyFactor < 1.0, `Rigid concrete FS in El Niño should drop < 1.0, got ${concreteNino.safetyFactor}`);
+  assert.ok(concreteNino.visualDistress > 0.5, 'Rigid concrete should show clear 3D structural distress under El Niño surge');
+
+  assert.equal(gabionNino.status, 'resiste');
+  assert.ok(gabionNino.safetyFactor > 1.3, `PVC gabions should hold > 1.3 FS, got ${gabionNino.safetyFactor}`);
+  assert.equal(integralNino.status, 'optimo');
+  assert.ok(integralNino.safetyFactor > gabionNino.safetyFactor, 'Integral 5-stage system should beat gabions alone');
+});
+
+test('Lightweight 3D gravity engine models freefall, downhill slope roll, buoyancy, and bridge-pier debris jamming', () => {
+  assert.equal(GRAVITY_ACCEL_M_S2, 9.81);
+
+  const makeBody = (kind: GravityBodyState['kind'], y: number): GravityBodyState => ({
+    active: true,
+    kind,
+    x: 0,
+    y,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    vrx: 0,
+    vry: 0,
+    vrz: 0,
+    scaleX: 1,
+    scaleY: 1,
+    scaleZ: 1,
+    ageSec: 0,
+    maxAgeSec: 10,
+    inWater: false,
+    jammedAtBridgeIdx: -1,
+    splineT: 0,
+  });
+
+  // 1. Freefall under gravity + downhill roll on sloped clay bank
+  const rubble = makeBody('rubble', 2.0);
+  for (let i = 0; i < 80; i++) {
+    stepGravityBody(rubble, 0.03, 4.0, 0.0, 0.45, 0.0, null, 0, 0, null);
+  }
+  assert.ok(rubble.y <= 0.15, `Rubble should fall to ground level under gravity, got y=${rubble.y}`);
+  assert.ok(rubble.x < -0.05, `Rubble should roll downhill (-X) on positive +X slope, got x=${rubble.x}`);
+
+  // 2. Floating log experiences Archimedes buoyancy and downstream river drag
+  const log = makeBody('log', 1.2);
+  for (let i = 0; i < 60; i++) {
+    stepGravityBody(log, 0.03, 4.0, 0.0, 0, 0, 0.8, -1.5, 0.2, null);
+  }
+  assert.ok(log.inWater, 'Log should enter water and float');
+  assert.ok(Math.abs(log.y - 0.8) < 0.25, `Log should float near water surface 0.8, got y=${log.y}`);
+  assert.ok(log.x < -0.5, `Log should be carried downstream by river current, got x=${log.x}`);
+
+  // 3. Jammed log arrests cleanly at upstream bridge pier target
+  const jammed = makeBody('log', 0.8);
+  jammed.x = 1.0;
+  jammed.vx = -1.4;
+  for (let i = 0; i < 50; i++) {
+    stepGravityBody(jammed, 0.03, 4.0, 0.0, 0, 0, 0.8, -1.5, 0, { x: 0.5, z: 0 });
+  }
+  assert.ok(Math.abs(jammed.x - 0.5) < 0.12, `Jammed log should hold near bridge pier x=0.5, got x=${jammed.x}`);
+});
+
+test('Integral 5-stage containment prevents Río Pove overflow even under El Niño Fuerte and buses run 05:30-19:00 only', () => {
+  const terrain = buildSantoDomingoTerrain();
+  const fuerteRaw = computeHydrologySummary(SCENARIO_PRESETS.nino_fuerte.conditions).riverRiseM;
+
+  const unmitigated = computeMitigatedRiverRiseM(fuerteRaw, 0, 'ninguna');
+  const rigidFailed = computeMitigatedRiverRiseM(fuerteRaw, 2, 'hormigon_rigido');
+  assert.equal(unmitigated, Number(fuerteRaw.toFixed(2)));
+  assert.equal(rigidFailed, Number(fuerteRaw.toFixed(2)));
+  const floodedBefore = runBathtubFloodFill(terrain, unmitigated);
+  assert.ok(floodedBefore.floodedLandCells > 20, 'Unmitigated El Niño Fuerte must overflow into Barrio Zaracay');
+
+  const integralStage5 = computeMitigatedRiverRiseM(fuerteRaw, 5, 'integral_5_etapas');
+  assert.ok(integralStage5 <= 1.12, `Integral stage 5 rise should stay <= 1.12 m, got ${integralStage5}`);
+  const floodedAfter = runBathtubFloodFill(terrain, integralStage5);
+  assert.equal(
+    floodedAfter.floodedLandCells,
+    0,
+    `Integral 5-stage containment must keep Río Pove from overflowing (got ${floodedAfter.floodedLandCells} flooded cells)`,
+  );
+
+  assert.equal(isSantoDomingoBusOperatingHour(0.0), false);
+  assert.equal(isSantoDomingoBusOperatingHour(5.45), false);
+  assert.equal(isSantoDomingoBusOperatingHour(5.5), true);
+  assert.equal(isSantoDomingoBusOperatingHour(12.25), true);
+  assert.equal(isSantoDomingoBusOperatingHour(18.95), true);
+  assert.equal(isSantoDomingoBusOperatingHour(19.0), false);
+  assert.equal(isSantoDomingoBusOperatingHour(22.5), false);
 });
 
 

@@ -156,6 +156,7 @@ export function stepTrafficVehicles(
   sampleFloodDepthAt: (x: number, z: number) => number,
   signals: readonly TrafficSignalIntersection[] = [],
   elapsedSec = 0,
+  busesActive = true,
 ): void {
   const dt = Math.min(0.12, Math.max(0.001, dtSec));
 
@@ -166,6 +167,7 @@ export function stepTrafficVehicles(
 
   for (let i = 0; i < vehicles.length; i++) {
     const v = vehicles[i];
+    if (!busesActive && v.kind === 'bus') continue;
     const road = roads[v.roadIdx];
     const roadLen = Math.max(1.0, road.length);
     const myPose = poses[i];
@@ -226,6 +228,7 @@ export function stepTrafficVehicles(
     for (let j = 0; j < vehicles.length; j++) {
       if (i === j) continue;
       const other = vehicles[j];
+      if (!busesActive && other.kind === 'bus') continue;
       if (other.roadIdx === v.roadIdx && other.dir === v.dir) {
         // Forward wrapped parametric distance in [0, 1)
         const deltaT =
@@ -251,6 +254,7 @@ export function stepTrafficVehicles(
       for (let j = 0; j < vehicles.length; j++) {
         if (i === j) continue;
         const other = vehicles[j];
+        if (!busesActive && other.kind === 'bus') continue;
         if (other.roadIdx === v.roadIdx) continue;
         const otherPose = poses[j];
 

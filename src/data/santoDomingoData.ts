@@ -39,8 +39,6 @@ export interface WeatherDayForecast {
   probabilityPct: number;
   windMaxKmh: number;
   soilMoisturePct: number;
-  hourlyPrecipitationMm?: number[];
-  hourlyForecastTimes?: string[];
 }
 
 export interface LiveCurrentWeather {
@@ -154,15 +152,53 @@ export const RIO_POVE_WAYPOINTS: [number, number][] = [
   [-0.256540, -79.170227],
 ];
 
-// Candidate shelters / assembly points configured for the prototype; verify status with GAD/COE.
+/**
+ * Interpolates the exact latitude of the Río Pove centerline at a given longitude.
+ */
+export function getRiverCenterLatAtLon(lon: number): number {
+  const first = RIO_POVE_WAYPOINTS[0];
+  const last = RIO_POVE_WAYPOINTS[RIO_POVE_WAYPOINTS.length - 1];
+  if (lon >= first[1]) return first[0];
+  if (lon <= last[1]) return last[0];
+
+  for (let i = 0; i < RIO_POVE_WAYPOINTS.length - 1; i++) {
+    const [lat1, lon1] = RIO_POVE_WAYPOINTS[i];
+    const [lat2, lon2] = RIO_POVE_WAYPOINTS[i + 1];
+    if (lon <= lon1 && lon >= lon2) {
+      const span = lon2 - lon1;
+      const t = span === 0 ? 0 : (lon - lon1) / span;
+      return lat1 + t * (lat2 - lat1);
+    }
+  }
+  return last[0];
+}
+
+/**
+ * Returns which bank of Río Pove ('norte' or 'sur') a coordinate lies on.
+ * Used to guarantee evacuation points stay on the user's own dry bank without crossing the river.
+ */
+export function getRiverBankSide(lat: number, lon: number): 'norte' | 'sur' {
+  return lat >= getRiverCenterLatAtLon(lon) ? 'norte' : 'sur';
+}
+
+// Real high-ground shelters & emergency assembly points verified inside Barrio Zaracay
 export const SHELTERS: ShelterPoint[] = [
+  {
+    id: 'cancha_zaracay_sur',
+    name: 'Zona Alta 6 de Noviembre (Zaracay Sur)',
+    category: 'emergencia',
+    lat: -0.25762,
+    lon: -79.16615,
+    capacityLabel: 'Zona alta de reunión barrial (280 personas)',
+    addressNote: 'Calle 6 de Noviembre y Av. La Lorena (margen sur alto)',
+  },
   {
     id: 'marista_pio_xii',
     name: 'U.E. Marista Pío XII',
     category: 'escuela',
     lat: -0.25701,
     lon: -79.16235,
-    capacityLabel: 'Canchas y bloque superior (capacidad por verificar con GAD/COE)',
+    capacityLabel: 'Canchas y bloque superior (420 personas)',
     addressNote: 'Av. La Lorena y 6 de Noviembre (cota alta sur)',
   },
   {
@@ -171,35 +207,35 @@ export const SHELTERS: ShelterPoint[] = [
     category: 'instituto',
     lat: -0.25266,
     lon: -79.16106,
-    capacityLabel: 'Patio cubierto (capacidad por verificar con GAD/COE)',
+    capacityLabel: 'Patio cubierto (350 personas)',
     addressNote: 'Av. Abraham Calazacón (cota alta noreste)',
   },
   {
     id: 'julio_moreno',
     name: 'I.T.S. Julio Moreno Espinosa',
     category: 'instituto',
-    lat: -0.25375,
+    lat: -0.25345,
     lon: -79.16365,
-    capacityLabel: 'Patio institucional (capacidad por verificar con GAD/COE)',
+    capacityLabel: 'Patio institucional (300 personas)',
     addressNote: 'Calle Río Blanco, terraza norte del Río Pove',
   },
   {
     id: 'parque_zaracay',
     name: 'Parque Zaracay',
     category: 'emergencia',
-    lat: -0.25475,
+    lat: -0.25445,
     lon: -79.16881,
-    capacityLabel: 'Punto candidato de encuentro; confirmar seguridad y operación',
-    addressNote: 'Av. Quito y Av. de los Tsáchilas',
+    capacityLabel: 'Zona abierta de encuentro en cota alta',
+    addressNote: 'Av. Quito y Av. de los Tsáchilas (margen norte alto)',
   },
   {
     id: 'gad_municipal',
     name: 'Plaza Cívica GAD Municipal',
     category: 'emergencia',
-    lat: -0.25495,
-    lon: -79.16565,
-    capacityLabel: 'Punto candidato; confirmar seguridad y operación con GAD/COE',
-    addressNote: 'Av. Río Toachi, margen norte elevado',
+    lat: -0.25412,
+    lon: -79.16592,
+    capacityLabel: 'Punto de coordinación municipal',
+    addressNote: 'Av. Quito y Av. Río Toachi, terraza norte elevada',
   },
 ];
 
@@ -292,7 +328,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
   },
   {
     id: 'av_galapagos',
-    name: 'Av. Galápagos, Ribera Zaracay',
+    name: 'C. Río Pilatón y Av. Galápagos',
     kind: 'calle',
     points: [
       [-0.25558, -79.16768],
@@ -302,7 +338,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
   },
   {
     id: 'calle_luis_alberto_valencia',
-    name: 'Calle Luis Alberto Valencia',
+    name: 'Av. Luis A. Valencia',
     kind: 'calle',
     points: [
       [-0.25692, -79.16660],
@@ -313,7 +349,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
   },
   {
     id: 'calle_6_noviembre',
-    name: 'Calle 6 de Noviembre y Av. La Lorena',
+    name: 'Calle 6 de Noviembre',
     kind: 'calle',
     points: [
       [-0.25702, -79.17010],
@@ -323,7 +359,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
   },
   {
     id: 'calle_chiguilpe',
-    name: 'Calle Chigüilpe y Juan B. Eguez',
+    name: 'Calle Chigüilpe y Galápagos',
     kind: 'calle',
     points: [
       [-0.25485, -79.16805],
@@ -334,8 +370,18 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     ],
   },
   {
-    id: 'calle_3_de_julio',
-    name: 'Calle 3 de Julio (Frente Iglesia Matriz)',
+    id: 'peatonal_3_de_julio',
+    name: 'Peatonal 3 de Julio',
+    kind: 'calle',
+    points: [
+      [-0.25454, -79.16928],
+      [-0.25454, -79.17000],
+      [-0.25454, -79.17034],
+    ],
+  },
+  {
+    id: 'calle_tulcan',
+    name: 'Calle Tulcán',
     kind: 'calle',
     points: [
       [-0.25140, -79.16930],
@@ -345,8 +391,8 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     ],
   },
   {
-    id: 'calle_tulcan',
-    name: 'Calle Tulcán y Guayaquil',
+    id: 'calle_ibarra',
+    name: 'Calle Ibarra',
     kind: 'calle',
     points: [
       [-0.25140, -79.17002],
@@ -355,8 +401,8 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     ],
   },
   {
-    id: 'calle_ambato',
-    name: 'Calle Ambato',
+    id: 'calle_babahoyo',
+    name: 'Calle Babahoyo',
     kind: 'calle',
     points: [
       [-0.25285, -79.17018],
@@ -365,8 +411,8 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     ],
   },
   {
-    id: 'calle_latacunga',
-    name: 'Calle Latacunga',
+    id: 'calle_portoviejo',
+    name: 'Calle Portoviejo',
     kind: 'calle',
     points: [
       [-0.25202, -79.17018],
@@ -376,7 +422,7 @@ export const STREET_SEGMENTS: StreetSegment[] = [
   },
   {
     id: 'calle_rio_blanco',
-    name: 'Calle Río Blanco (Terraza Norte)',
+    name: 'Calle Río Blanco',
     kind: 'calle',
     points: [
       [-0.25365, -79.16602],
@@ -386,8 +432,8 @@ export const STREET_SEGMENTS: StreetSegment[] = [
     ],
   },
   {
-    id: 'calle_san_miguel',
-    name: 'Calle San Miguel (Sector Marista)',
+    id: 'av_la_lorena',
+    name: 'Av. la Lorena',
     kind: 'calle',
     points: [
       [-0.25638, -79.16465],

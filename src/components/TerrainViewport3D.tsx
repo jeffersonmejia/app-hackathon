@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   BRIDGES,
   CORRIDOR_BOUNDS,
@@ -16,6 +11,7 @@ import {
   RIO_POVE_WAYPOINTS,
   STREET_SEGMENTS,
   ShelterPoint,
+  getEcuadorLocalHour,
 } from '../data/santoDomingoData';
 import { FloodSimulationResult, TerrainModel } from '../sim/hydrology';
 import { EvacuationRouteResult } from '../sim/routing';
@@ -49,11 +45,16 @@ import {
   buildDetailedBridgeGroup,
   buildDetailedLandmarkGroup,
   buildEcologicalBoardwalkGroup,
+  buildGalapagosRiberaGuardrailsAndMural,
   buildGranizadoTentStandGroup,
+  buildPeatonal3DeJulioMarketGroup,
   buildSeatedUrbanCharacterGroup,
   buildStreetVendorGroup,
   buildTrafficLightGroup,
   buildTropicalPalmGroup,
+  buildZaracayRiberaDwellingsAndEscalinatasGroup,
+  ZaracayRiberaDwellingSpec,
+  createBroadTropicalLeafClusterGeometry,
   createBuildingTrimGeometry,
   createGabledRoofGeometry,
   createGrassTuftGeometry,
@@ -64,7 +65,6 @@ import {
   createTropicalBushClusterGeometry,
 } from '../sim/proceduralModels';
 import {
-  FILMIC_COLOR_GRADE_SHADER,
   WeatherLightingInput,
   buildDistantAndeanHillsRing,
   buildTropicalSkyEnvironment,
@@ -75,6 +75,7 @@ import {
   BridgeDeckSpan,
   BridgeSurfaceSample,
   computeBridgeDeckSpan,
+  isInsideBridgeDeckInterior,
   sampleBridgeSurfaceAt,
 } from '../sim/bridgeMath';
 import {
@@ -93,20 +94,55 @@ import {
 } from '../sim/collisionGuard';
 import {
   AUTO_TOUR_STOPS,
+  BOMBOLI_FLYOVER_DURATION_SEC,
+  BOMBOLI_INTRO_POSE,
   Vec3Tuple,
   evaluateAutoTourPose,
+  evaluateBomboliFlyoverPose,
   interpolateCameraPose,
   sanitizeCameraGoal,
 } from '../sim/cameraTour';
+import {
+  buildCerroBomboliAndCityContext,
+  createSantoDomingoUrbanPlainTexture,
+} from '../sim/cerroBomboliBuilder';
 import { buildDetailedNeighborhoodHouses } from '../sim/urbanHouses';
 import {
   computeRiverFlowVectorXZ,
   evaluateBridgeHydraulicDamage,
   evaluateTreeHydraulicResponse,
+  isSantoDomingoBusOperatingHour,
   isVehicleSweptByFlood,
 } from '../sim/floodPhysics';
 
-export type CameraPresetId = 'panoramica' | 'zaracay' | 'municipio' | 'puente' | 'cenital';
+import {
+  ContainmentStage,
+  buildPoveContainmentSystem,
+} from '../sim/poveContainmentBuilder';
+import { buildGravityPhysicsSystem } from '../sim/gravityPhysics';
+import { buildRealisticSocavonesLayer } from '../sim/socavonBuilder';
+import {
+  ZARACAY_SOCAVONES,
+  type SocavonRecord,
+  type StructuralTestId,
+} from '../data/socavonesAndMaterials';
+import {
+  disposeObject3D,
+  markSharedResource,
+  optimizeStaticGroupByMaterial,
+} from '../sim/webglMemory';
+
+export type CameraPresetId =
+  | 'rio_pove'
+  | 'panoramica'
+  | 'zaracay'
+  | 'municipio'
+  | 'puente'
+  | 'cenital'
+  | 'contencion'
+  | 'desague'
+  | 'parque_inundable'
+  | 'sensores';
 
 interface TerrainViewport3DProps {
   terrain: TerrainModel;
@@ -121,17 +157,31 @@ interface TerrainViewport3DProps {
   onSelectCell: (row: number, col: number) => void;
   cameraPreset: CameraPresetId;
   cameraTrigger: number;
+  focusPoint?: { row: number; col: number } | null;
+  focusTrigger?: number;
+  paused?: boolean;
+  introPhase?: 'bomboli' | 'flying' | 'active';
+  onIntroFlyoverComplete?: () => void;
   autoTourActive?: boolean;
   onStopAutoTour?: () => void;
   onTourStopChange?: (stop: { id: string; label: string; subtitle: string }) => void;
   onCameraZoneChange?: (pos: { x: number; z: number }) => void;
   onThunderStrike?: (intensity: number, delaySec: number) => void;
+  containmentStage?: ContainmentStage;
+  manualHour?: number | null;
+  structureTestMode?: StructuralTestId;
+  rigidConcreteDistress?: number;
+  socavones?: SocavonRecord[];
+  repairedSocavonIds?: string[];
+  showSocavones?: boolean;
+  focusSocavonId?: string | null;
+  focusSocavonTrigger?: number;
 }
 
 interface ProjectedLabel {
   id: string;
   text: string;
-  kind: 'shelter' | 'user';
+  kind: 'shelter' | 'user' | 'socavon';
   x: number;
   y: number;
   visible: boolean;
@@ -139,7 +189,6 @@ interface ProjectedLabel {
 
 interface VolumetricCloudPuff {
   sprite: THREE.Sprite;
-  mat: THREE.SpriteMaterial;
   baseX: number;
   baseY: number;
   baseZ: number;
@@ -201,8 +250,9 @@ const TERRAIN_SEGMENTS = 95;
 const WATER_SEGMENTS_X = 127;
 const WATER_SEGMENTS_Z = 95;
 const BOULDER_COUNT = 165;
-const RIPARIAN_BUSH_COUNT = 260;
-const GRASS_TUFT_MAX_COUNT = 5600;
+const RIPARIAN_BUSH_COUNT = 540;
+const BROAD_LEAF_COUNT = 380;
+const GRASS_TUFT_MAX_COUNT = 9600;
 const CLOUD_CLUSTER_COUNT = 22;
 const PUFFS_PER_CLOUD = 4;
 const RAIN_COUNT = 2200;
@@ -213,11 +263,16 @@ const CAMERA_PRESETS: Record<
   CameraPresetId,
   { pos: [number, number, number]; target: [number, number, number] }
 > = {
+  rio_pove: { pos: [-2.4, 3.25, 6.15], target: [-1.4, 1.45, 2.0] },
   panoramica: { pos: [0, 8.2, 23.2], target: [0, 1.85, -3.5] },
   zaracay: { pos: [-10.25, 5.85, -0.25], target: [-13.45, 4.05, -0.88] },
   municipio: { pos: [-12.65, 5.6, 0.55], target: [-9.35, 4.35, -0.85] },
-  puente: { pos: [2.2, 6.4, 10.2], target: [0.3, 1.5, 0.8] },
+  puente: { pos: [-5.35, 3.75, 7.35], target: [-6.85, 1.85, 3.65] },
   cenital: { pos: [0, 29.0, 0.2], target: [0, 1.2, 0] },
+  contencion: { pos: [-3.55, 2.85, 4.95], target: [-1.85, 1.45, 2.05] },
+  desague: { pos: [0.85, 2.9, 4.35], target: [-0.75, 1.5, 1.65] },
+  parque_inundable: { pos: [-4.35, 4.2, 7.15], target: [-1.65, 1.65, 3.65] },
+  sensores: { pos: [-2.85, 3.1, 5.25], target: [-0.95, 2.0, 2.75] },
 };
 
 // Pre-allocated scratch math helpers outside the render loop (zero GC churn)
@@ -348,48 +403,101 @@ function buildRedondelGroup(textures: ZaracayTextureBundle): THREE.Group {
   return group;
 }
 
-function buildShelterBeaconGroup(isDry: boolean): THREE.Group {
-  const group = new THREE.Group();
+// Shared beacon & user-pin geometries/materials (zero GPU allocations during flood scenario ramps)
+const BEACON_BASE_GEO = markSharedResource(new THREE.CylinderGeometry(0.16, 0.22, 0.12, 14));
+const BEACON_MAST_GEO = markSharedResource(new THREE.CylinderGeometry(0.045, 0.065, 1.15, 10));
+const BEACON_CROWN_GEO = markSharedResource(new THREE.OctahedronGeometry(0.18, 0));
+const BEACON_CONTACT_GEO = markSharedResource(new THREE.CircleGeometry(0.28, 14));
+BEACON_CONTACT_GEO.rotateX(-Math.PI / 2);
 
-  const baseMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.72,
-    metalness: 0.16,
-  });
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.12, 14), baseMat);
-  base.position.y = 0.06;
-  group.add(base);
-
-  // Amber means candidate/unverified site, never a certification of safety.
-  const mastColor = isDry ? 0xb45309 : 0xbe123c;
-  const mastMat = new THREE.MeshStandardMaterial({
-    color: mastColor,
-    roughness: 0.35,
-    metalness: 0.25,
-  });
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 1.15, 10), mastMat);
-  mast.position.y = 0.65;
-  group.add(mast);
-
-  const crownMat = new THREE.MeshStandardMaterial({
-    color: isDry ? 0xf59e0b : 0xf43f5e,
-    emissive: isDry ? 0x78350f : 0x881337,
+const BEACON_BASE_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72, metalness: 0.16 }),
+);
+const BEACON_MAST_HOSP_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.35, metalness: 0.25 }),
+);
+const BEACON_MAST_DRY_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.35, metalness: 0.25 }),
+);
+const BEACON_MAST_WET_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.25 }),
+);
+const BEACON_CROWN_DRY_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({
+    color: 0x10b981,
+    emissive: 0x064e3b,
     emissiveIntensity: 0.45,
     roughness: 0.2,
     metalness: 0.3,
-  });
-  const crown = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), crownMat);
+  }),
+);
+const BEACON_CROWN_WET_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0x78350f,
+    emissiveIntensity: 0.45,
+    roughness: 0.2,
+    metalness: 0.3,
+  }),
+);
+const BEACON_SHADOW_MAT = markSharedResource(
+  new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.26, depthWrite: false }),
+);
+
+const USER_PIN_RING_GEO = markSharedResource(new THREE.RingGeometry(0.36, 0.64, 24));
+USER_PIN_RING_GEO.rotateX(-Math.PI / 2);
+const USER_PIN_STEM_GEO = markSharedResource(new THREE.CylinderGeometry(0.07, 0.07, 1.45, 10));
+const USER_PIN_HEAD_GEO = markSharedResource(new THREE.SphereGeometry(0.3, 16, 14));
+
+const USER_PIN_RING_SAFE_MAT = markSharedResource(
+  new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.45, depthWrite: false }),
+);
+const USER_PIN_RING_FLOOD_MAT = markSharedResource(
+  new THREE.MeshBasicMaterial({ color: 0xe11d48, transparent: true, opacity: 0.45, depthWrite: false }),
+);
+const USER_PIN_STEM_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.48, metalness: 0.3 }),
+);
+const USER_PIN_HEAD_SAFE_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({
+    color: 0x2563eb,
+    emissive: 0x1e3a8a,
+    emissiveIntensity: 0.42,
+    roughness: 0.22,
+    metalness: 0.2,
+  }),
+);
+const USER_PIN_HEAD_FLOOD_MAT = markSharedResource(
+  new THREE.MeshStandardMaterial({
+    color: 0xe11d48,
+    emissive: 0x881337,
+    emissiveIntensity: 0.42,
+    roughness: 0.22,
+    metalness: 0.2,
+  }),
+);
+
+function buildShelterBeaconGroup(isDry: boolean, category: ShelterPoint['category']): THREE.Group {
+  const group = new THREE.Group();
+
+  const base = new THREE.Mesh(BEACON_BASE_GEO, BEACON_BASE_MAT);
+  base.position.y = 0.06;
+  group.add(base);
+
+  const mastMat = isDry
+    ? category === 'hospital'
+      ? BEACON_MAST_HOSP_MAT
+      : BEACON_MAST_DRY_MAT
+    : BEACON_MAST_WET_MAT;
+  const mast = new THREE.Mesh(BEACON_MAST_GEO, mastMat);
+  mast.position.y = 0.65;
+  group.add(mast);
+
+  const crown = new THREE.Mesh(BEACON_CROWN_GEO, isDry ? BEACON_CROWN_DRY_MAT : BEACON_CROWN_WET_MAT);
   crown.position.y = 1.38;
   group.add(crown);
 
-  const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x0f172a,
-    transparent: true,
-    opacity: 0.26,
-    depthWrite: false,
-  });
-  const contact = new THREE.Mesh(new THREE.CircleGeometry(0.28, 14), shadowMat);
-  contact.rotation.x = -Math.PI / 2;
+  const contact = new THREE.Mesh(BEACON_CONTACT_GEO, BEACON_SHADOW_MAT);
   contact.position.y = 0.02;
   group.add(contact);
 
@@ -399,34 +507,21 @@ function buildShelterBeaconGroup(isDry: boolean): THREE.Group {
 function buildUserPinGroup(isFlooded: boolean): THREE.Group {
   const group = new THREE.Group();
 
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: isFlooded ? 0xe11d48 : 0x2563eb,
-    transparent: true,
-    opacity: 0.45,
-    depthWrite: false,
-  });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.64, 24), ringMat);
-  ring.rotation.x = -Math.PI / 2;
+  const ring = new THREE.Mesh(
+    USER_PIN_RING_GEO,
+    isFlooded ? USER_PIN_RING_FLOOD_MAT : USER_PIN_RING_SAFE_MAT,
+  );
   ring.position.y = 0.04;
   group.add(ring);
 
-  const stemMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.48,
-    metalness: 0.3,
-  });
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.45, 10), stemMat);
+  const stem = new THREE.Mesh(USER_PIN_STEM_GEO, USER_PIN_STEM_MAT);
   stem.position.y = 0.74;
   group.add(stem);
 
-  const headMat = new THREE.MeshStandardMaterial({
-    color: isFlooded ? 0xe11d48 : 0x2563eb,
-    emissive: isFlooded ? 0x881337 : 0x1e3a8a,
-    emissiveIntensity: 0.42,
-    roughness: 0.22,
-    metalness: 0.2,
-  });
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 14), headMat);
+  const head = new THREE.Mesh(
+    USER_PIN_HEAD_GEO,
+    isFlooded ? USER_PIN_HEAD_FLOOD_MAT : USER_PIN_HEAD_SAFE_MAT,
+  );
   head.position.y = 1.62;
   group.add(head);
 
@@ -446,11 +541,25 @@ export function TerrainViewport3D({
   onSelectCell,
   cameraPreset,
   cameraTrigger,
+  focusPoint = null,
+  focusTrigger = 0,
+  paused = false,
+  introPhase = 'active',
+  onIntroFlyoverComplete,
   autoTourActive = false,
   onStopAutoTour,
   onTourStopChange,
   onCameraZoneChange,
   onThunderStrike,
+  containmentStage = 0,
+  manualHour = null,
+  structureTestMode = 'ninguna',
+  rigidConcreteDistress = 0,
+  socavones = ZARACAY_SOCAVONES,
+  repairedSocavonIds = [],
+  showSocavones = true,
+  focusSocavonId = null,
+  focusSocavonTrigger = 0,
 }: TerrainViewport3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -475,10 +584,14 @@ export function TerrainViewport3D({
     rain24hMm,
     liveWeather,
     useLiveWeatherAtmo,
+    manualHour,
     shelters,
     selectedPoint,
     route,
     autoTourActive,
+    socavones,
+    repairedSocavonIds,
+    showSocavones,
   });
   sceneStateRef.current = {
     terrain,
@@ -487,15 +600,38 @@ export function TerrainViewport3D({
     rain24hMm,
     liveWeather,
     useLiveWeatherAtmo,
+    manualHour,
     shelters,
     selectedPoint,
     route,
     autoTourActive,
+    socavones,
+    repairedSocavonIds,
+    showSocavones,
   };
 
   const updateDynamicSceneRef = useRef<(() => void) | null>(null);
   const animateCameraToRef = useRef<((preset: CameraPresetId) => void) | null>(null);
+  const animateCameraToCellRef = useRef<((row: number, col: number) => void) | null>(null);
+  const animateCameraToSocavonRef = useRef<((socavonId: string) => void) | null>(null);
   const setAutoTourActiveRef = useRef<((active: boolean) => void) | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const introPhaseRef = useRef<'bomboli' | 'flying' | 'active'>(introPhase);
+  introPhaseRef.current = introPhase;
+  const onIntroFlyoverCompleteRef = useRef(onIntroFlyoverComplete);
+  onIntroFlyoverCompleteRef.current = onIntroFlyoverComplete;
+  const syncIntroPhaseRef = useRef<((phase: 'bomboli' | 'flying' | 'active') => void) | null>(null);
+  const resumeLoopRef = useRef<(() => void) | null>(null);
+  const syncSuspendStateRef = useRef<(() => void) | null>(null);
+  const applyTerrainElevationRef = useRef<((nextTerrain: TerrainModel) => void) | null>(null);
+  const hasMountedTerrainRef = useRef(false);
+  const containmentStageRef = useRef<ContainmentStage>(containmentStage);
+  containmentStageRef.current = containmentStage;
+  const structureTestModeRef = useRef<StructuralTestId>(structureTestMode);
+  structureTestModeRef.current = structureTestMode;
+  const rigidConcreteDistressRef = useRef<number>(rigidConcreteDistress);
+  rigidConcreteDistressRef.current = rigidConcreteDistress;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -528,10 +664,13 @@ export function TerrainViewport3D({
       return;
     }
 
+    const activePixelRatio = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.35);
+    let isBufferSuspended = false;
+
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(activePixelRatio);
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || 1200, container.clientHeight || 720);
@@ -547,7 +686,7 @@ export function TerrainViewport3D({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xcde2f3);
-    const sceneFog = new THREE.FogExp2(0xcde2f3, 0.0052);
+    const sceneFog = new THREE.FogExp2(0xcde2f3, 0.0038);
     scene.fog = sceneFog;
 
     // Authentic outdoor tropical Sky + Sun + Andean Horizon + Chocó Earth Bounce PMREM IBL
@@ -560,7 +699,7 @@ export function TerrainViewport3D({
 
     const aspect = (container.clientWidth || 1200) / Math.max(1, container.clientHeight || 720);
     const camera = new THREE.PerspectiveCamera(42, aspect, 0.5, 6000);
-    const initialCam = CAMERA_PRESETS.panoramica;
+    const initialCam = introPhaseRef.current === 'bomboli' ? BOMBOLI_INTRO_POSE : CAMERA_PRESETS.panoramica;
     camera.position.set(...initialCam.pos);
     camera.lookAt(...initialCam.target);
 
@@ -571,7 +710,8 @@ export function TerrainViewport3D({
     // Strict vertical angle ceiling so camera can never dip underneath the terrain
     controls.maxPolarAngle = Math.PI / 2.22;
     controls.minDistance = 2.6;
-    controls.maxDistance = 42;
+    controls.maxDistance = 58;
+    controls.enabled = introPhaseRef.current === 'active';
     controls.update();
 
     // Physically-inspired Atmospheric Tropical Sky Dome (Rayleigh + Mie Solar Scattering, Sunset & Night Stars)
@@ -586,7 +726,7 @@ export function TerrainViewport3D({
       uCloudCover: { value: 0.25 },
       uFlash: { value: 0.0 },
     };
-    const skyGeo = new THREE.SphereGeometry(280, 40, 24);
+    const skyGeo = new THREE.SphereGeometry(360, 40, 24);
     const skyMat = new THREE.ShaderMaterial({
       uniforms: skyUniforms,
       side: THREE.BackSide,
@@ -664,7 +804,11 @@ export function TerrainViewport3D({
     const skyDomeMesh = new THREE.Mesh(skyGeo, skyMat);
     scene.add(skyDomeMesh);
 
-    const initLightPreset = computeFilmicLightingPreset(8);
+    const initialEcHour = sceneStateRef.current.liveWeather?.localHour ?? getEcuadorLocalHour(new Date());
+    const initLightPreset = computeFilmicLightingPreset(sceneStateRef.current.rain24hMm, {
+      localHour: initialEcHour,
+      isDay: initialEcHour >= 6.0 && initialEcHour <= 18.4,
+    });
     const hemiLight = new THREE.HemisphereLight(
       initLightPreset.hemiSkyHex,
       initLightPreset.hemiGroundHex,
@@ -676,17 +820,17 @@ export function TerrainViewport3D({
     keyLight.position.set(22, 26, -14);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.width = 2048;
-      keyLight.shadow.mapSize.height = 2048;
+      keyLight.shadow.mapSize.width = 1024;
+      keyLight.shadow.mapSize.height = 1024;
       keyLight.shadow.camera.left = -21;
       keyLight.shadow.camera.right = 21;
       keyLight.shadow.camera.top = 17;
       keyLight.shadow.camera.bottom = -17;
       keyLight.shadow.camera.near = 6;
       keyLight.shadow.camera.far = 92;
-      keyLight.shadow.bias = -0.00025;
-      keyLight.shadow.normalBias = 0.024;
-      keyLight.shadow.radius = 2.5;
+      keyLight.shadow.bias = -0.0003;
+      keyLight.shadow.normalBias = 0.028;
+      keyLight.shadow.radius = 2;
     }
     scene.add(keyLight);
 
@@ -694,30 +838,8 @@ export function TerrainViewport3D({
     rimLight.position.set(-18, 14, 18);
     scene.add(rimLight);
 
-    // GPU-only cinematic post-processing: subtle UnrealBloom (sun/headlights/traffic LEDs/glints) + Filmic Color Grading
-    let composer: EffectComposer | null = null;
-    let bloomPass: UnrealBloomPass | null = null;
-    let colorGradePass: ShaderPass | null = null;
-    if (!isSoftwareGl) {
-      const cw = container.clientWidth || 1200;
-      const ch = container.clientHeight || 720;
-      composer = new EffectComposer(renderer);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      composer.setSize(cw, ch);
-      composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(cw, ch),
-        initLightPreset.bloomStrength,
-        0.42,
-        initLightPreset.bloomThreshold,
-      );
-      composer.addPass(bloomPass);
-      colorGradePass = new ShaderPass(FILMIC_COLOR_GRADE_SHADER);
-      composer.addPass(colorGradePass);
-      composer.addPass(new OutputPass());
-    }
-
-    const { rows, cols, elevations, riverMask, minElevation } = terrain;
+    let liveTerrain = sceneStateRef.current.terrain;
+    const { rows, cols, bounds } = liveTerrain;
 
     const sampleTerrainAt = (
       lat: number,
@@ -725,16 +847,16 @@ export function TerrainViewport3D({
     ): { x: number; y: number; z: number; row: number; col: number } => {
       const fx = Math.max(
         0,
-        Math.min(1, (lon - terrain.bounds.lonMin) / (terrain.bounds.lonMax - terrain.bounds.lonMin)),
+        Math.min(1, (lon - bounds.lonMin) / (bounds.lonMax - bounds.lonMin)),
       );
       const fz = Math.max(
         0,
-        Math.min(1, (terrain.bounds.latMax - lat) / (terrain.bounds.latMax - terrain.bounds.latMin)),
+        Math.min(1, (bounds.latMax - lat) / (bounds.latMax - bounds.latMin)),
       );
-      const elev = bilinearSampleGrid(elevations, rows, cols, fx, fz);
+      const elev = bilinearSampleGrid(liveTerrain.elevations, rows, cols, fx, fz);
       return {
         x: (fx - 0.5) * WORLD_WIDTH,
-        y: elevToWorldY(elev, minElevation),
+        y: elevToWorldY(elev, liveTerrain.minElevation),
         z: (fz - 0.5) * WORLD_DEPTH,
         row: Math.max(0, Math.min(rows - 1, Math.round(fz * (rows - 1)))),
         col: Math.max(0, Math.min(cols - 1, Math.round(fx * (cols - 1)))),
@@ -747,8 +869,8 @@ export function TerrainViewport3D({
       if (Math.abs(wx) <= halfW && Math.abs(wz) <= halfD) {
         const fx = Math.max(0, Math.min(1, wx / WORLD_WIDTH + 0.5));
         const fz = Math.max(0, Math.min(1, wz / WORLD_DEPTH + 0.5));
-        const elev = bilinearSampleGrid(elevations, rows, cols, fx, fz);
-        return elevToWorldY(elev, minElevation);
+        const elev = bilinearSampleGrid(liveTerrain.elevations, rows, cols, fx, fz);
+        return elevToWorldY(elev, liveTerrain.minElevation);
       }
       const edgeDist = Math.max(0, Math.abs(wx) - halfW, Math.abs(wz) - halfD);
       const hillWave = Math.sin(wx * 0.08) * Math.cos(wz * 0.08) * 0.45;
@@ -762,16 +884,16 @@ export function TerrainViewport3D({
     ): { groundY: number; depthM: number } => {
       const fx = Math.max(0, Math.min(1, wx / WORLD_WIDTH + 0.5));
       const fz = Math.max(0, Math.min(1, wz / WORLD_DEPTH + 0.5));
-      const elev = bilinearSampleGrid(elevations, rows, cols, fx, fz);
+      const elev = bilinearSampleGrid(liveTerrain.elevations, rows, cols, fx, fz);
       const depthM = bilinearSampleGrid(depthsArr, rows, cols, fx, fz);
       return {
-        groundY: elevToWorldY(elev, minElevation),
+        groundY: elevToWorldY(elev, liveTerrain.minElevation),
         depthM,
       };
     };
 
-    // 0. Extended Santo Domingo Valley Apron
-    const valleyGeo = new THREE.PlaneGeometry(180, 150, 64, 52);
+    // 0. Extended Santo Domingo Valley Apron (covers full ~3 km urban corridor to Cerro Bombolí)
+    const valleyGeo = new THREE.PlaneGeometry(260, 220, 72, 60);
     valleyGeo.rotateX(-Math.PI / 2);
     const vPos = valleyGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < vPos.count; i++) {
@@ -791,18 +913,28 @@ export function TerrainViewport3D({
       }
     }
     valleyGeo.computeVertexNormals();
+    const urbanPlainTex = createSantoDomingoUrbanPlainTexture(maxAniso);
     const valleyMat = new THREE.MeshStandardMaterial({
-      color: 0xa3b39f,
-      map: textures.valleyGround,
-      roughness: 0.98,
+      color: 0xd9dee3,
+      map: urbanPlainTex,
+      roughness: 0.96,
       metalness: 0.0,
-      envMapIntensity: 0.14,
+      envMapIntensity: 0.16,
     });
     const valleyMesh = new THREE.Mesh(valleyGeo, valleyMat);
     valleyMesh.receiveShadow = !isSoftwareGl;
     scene.add(valleyMesh);
 
-    // Distant layered Cordillera Occidental & Cerro Bombolí Andean mountain silhouettes
+    // 3D Cerro Bombolí (620 msnm) + Santuario + Estatua + Antenas + Carretera espiral + Mirador + Santo Domingo urban plain
+    const cerroBomboli = buildCerroBomboliAndCityContext(WORLD_WIDTH, WORLD_DEPTH, maxAniso, {
+      treeBark: textures.treeBark,
+      barkNormal: textures.barkNormal,
+      foliageCanopyAlpha: textures.foliageCanopyAlpha,
+      grassTurf: textures.grassTurf,
+    });
+    scene.add(cerroBomboli.group);
+
+    // Distant layered Cordillera Occidental mountain silhouettes
     const andeanHills = buildDistantAndeanHillsRing();
     scene.add(andeanHills.group);
 
@@ -817,31 +949,37 @@ export function TerrainViewport3D({
     const tPos = terrainGeo.attributes.position as THREE.BufferAttribute;
     const tCols = TERRAIN_SEGMENTS + 1;
     const tRows = TERRAIN_SEGMENTS + 1;
-    for (let r = 0; r < tRows; r++) {
-      const fz = r / (tRows - 1);
-      for (let c = 0; c < tCols; c++) {
-        const fx = c / (tCols - 1);
-        const idx = r * tCols + c;
-        const elev = bilinearSampleGrid(elevations, rows, cols, fx, fz);
-        tPos.setY(idx, elevToWorldY(elev, minElevation));
+    const syncTerrainMeshHeights = () => {
+      for (let r = 0; r < tRows; r++) {
+        const fz = r / (tRows - 1);
+        for (let c = 0; c < tCols; c++) {
+          const fx = c / (tCols - 1);
+          const idx = r * tCols + c;
+          const elev = bilinearSampleGrid(liveTerrain.elevations, rows, cols, fx, fz);
+          tPos.setY(idx, elevToWorldY(elev, liveTerrain.minElevation));
+        }
       }
-    }
-    terrainGeo.computeVertexNormals();
+      tPos.needsUpdate = true;
+      terrainGeo.computeVertexNormals();
+    };
+    syncTerrainMeshHeights();
 
     const terrainUniforms = {
       uWetness: { value: 0.0 },
       uGrassTurfTex: { value: textures.grassTurf },
+      uGrassTurfNormalTex: { value: textures.grassTurfNormal },
     };
     const terrainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.fallbackGround,
-      roughness: 0.96,
+      roughness: 0.94,
       metalness: 0.0,
-      envMapIntensity: 0.18,
+      envMapIntensity: 0.22,
     });
     terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uWetness = terrainUniforms.uWetness;
       shader.uniforms.uGrassTurfTex = terrainUniforms.uGrassTurfTex;
+      shader.uniforms.uGrassTurfNormalTex = terrainUniforms.uGrassTurfNormalTex;
       shader.vertexShader =
         `
         varying vec3 vTerrainWorldPos;
@@ -859,6 +997,7 @@ export function TerrainViewport3D({
         `
         uniform float uWetness;
         uniform sampler2D uGrassTurfTex;
+        uniform sampler2D uGrassTurfNormalTex;
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNorm;
         float tHash(vec2 p) {
@@ -883,23 +1022,35 @@ export function TerrainViewport3D({
         float gFine = tNoise(vTerrainWorldPos.xz * 7.5) * 0.6 + tNoise(vTerrainWorldPos.xz * 21.0) * 0.4;
         float gPatch = tNoise(vTerrainWorldPos.xz * 1.15);
 
-        // Replace flat satellite-map green areas with crisp multi-blade tropical grass turf texture
+        // Replace flat satellite-map green areas with photographic broad-blade Santo Domingo grass turf
         float greenExcess = diffuseColor.g - max(diffuseColor.r, diffuseColor.b);
         float greenLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        float grassZone = smoothstep(0.014, 0.075, greenExcess) * smoothstep(0.05, 0.18, greenLum) * (1.0 - smoothstep(0.58, 0.78, greenLum));
-        vec3 turfSampleA = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 1.35).rgb;
-        vec3 turfSampleB = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 0.48 + vec2(0.37, 0.19)).rgb;
-        vec3 richTurf = mix(turfSampleA, turfSampleB, 0.35 + gPatch * 0.25) * mix(0.86, 1.12, gFine);
-        diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.92, 1.07, gFine), richTurf, grassZone * 0.76);
+        float grassZone = smoothstep(0.010, 0.062, greenExcess) * smoothstep(0.04, 0.16, greenLum) * (1.0 - smoothstep(0.60, 0.80, greenLum));
+        vec3 turfClose = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 2.45).rgb;
+        vec3 turfMid = texture2D(uGrassTurfTex, vTerrainWorldPos.xz * 0.74 + vec2(0.37, 0.19)).rgb;
+        vec3 richTurf = mix(turfClose, turfMid, 0.30 + gPatch * 0.22) * mix(0.88, 1.14, gFine);
+        diffuseColor.rgb = mix(diffuseColor.rgb * mix(0.92, 1.07, gFine), richTurf, grassZone * 0.88);
 
-        // Steep riverbank/hillside rocky-mossy volcanic soil accent
+        // Steep riverbank/hillside lush moss-and-grass volcanic bank accent
         float slopeAmt = clamp(1.0 - vTerrainWorldNorm.y, 0.0, 1.0);
         float cliffMask = smoothstep(0.08, 0.34, slopeAmt);
-        vec3 rockMoss = mix(vec3(0.22, 0.24, 0.20), vec3(0.16, 0.26, 0.14), gFine);
-        diffuseColor.rgb = mix(diffuseColor.rgb, rockMoss, cliffMask * 0.55);
+        vec3 rockMoss = mix(vec3(0.18, 0.28, 0.14), turfClose * vec3(0.76, 0.92, 0.68), 0.55 + 0.35 * gFine);
+        diffuseColor.rgb = mix(diffuseColor.rgb, rockMoss, cliffMask * 0.52);
 
         // Subtle wet-earth darkening during tropical rain & storms
         diffuseColor.rgb *= mix(1.0, 0.80, uWetness * (0.45 + 0.55 * gFine));
+        `,
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `
+        #include <normal_fragment_maps>
+        float nGreenExc = diffuseColor.g - max(diffuseColor.r, diffuseColor.b);
+        float nGrassMask = smoothstep(0.012, 0.065, nGreenExc);
+        if (nGrassMask > 0.02) {
+          vec3 gNormSample = texture2D(uGrassTurfNormalTex, vTerrainWorldPos.xz * 2.45).xyz * 2.0 - 1.0;
+          normal = normalize(normal + vec3(gNormSample.x, gNormSample.y * 0.65, 0.0) * 0.38 * nGrassMask);
+        }
         `,
       );
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -907,8 +1058,8 @@ export function TerrainViewport3D({
         `
         #include <roughnessmap_fragment>
         float gWet = tNoise(vTerrainWorldPos.xz * 4.2);
-        // Keep terrain naturally matte even when rain-dampened (never shiny plastic)
-        roughnessFactor = clamp(roughnessFactor - uWetness * (0.20 + 0.14 * gWet), 0.58, 0.98);
+        // Keep terrain naturally velvety-matte on grass even when rain-dampened
+        roughnessFactor = clamp(roughnessFactor - uWetness * (0.20 + 0.14 * gWet), 0.56, 0.96);
         `,
       );
     };
@@ -963,7 +1114,9 @@ export function TerrainViewport3D({
         approachLen: 0.85,
       });
       bridgeSpans.push(span);
-      const grp = buildDetailedBridgeGroup(span, textures, isCalazacon ? 'calazacon' : 'toachi');
+      const bridgeVariant = isGalapagos ? 'galapagos' : isCalazacon ? 'calazacon' : 'toachi';
+      const grp = buildDetailedBridgeGroup(span, textures, bridgeVariant);
+      optimizeStaticGroupByMaterial(grp);
       grp.position.set(span.centerX, span.centerTopY, span.centerZ);
       grp.rotation.order = 'YXZ';
       grp.rotation.y = span.yawRad;
@@ -1000,7 +1153,44 @@ export function TerrainViewport3D({
       boardwalkEastCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
       textures,
     );
+    optimizeStaticGroupByMaterial(boardwalkWest);
+    optimizeStaticGroupByMaterial(boardwalkEast);
     scene.add(boardwalkWest, boardwalkEast);
+
+    // 2a-post. Real Av. Galápagos canalized concrete curb, 4-bar galvanized steel guardrails &
+    // diagonal-striped painted concrete embankment mural on the south bank of Río Pove
+    const galapagosNorthBankCoords: [number, number][] = [
+      [-0.25574, -79.16748],
+      [-0.25562, -79.16702],
+      [-0.25550, -79.16658],
+      [-0.25536, -79.16610],
+    ];
+    const galapagosSouthMuralCoords: [number, number][] = [
+      [-0.25626, -79.16838],
+      [-0.25617, -79.16792],
+    ];
+    const galapagosRiberaGroup = buildGalapagosRiberaGuardrailsAndMural({
+      northBankPoints: galapagosNorthBankCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
+      southMuralPoints: galapagosSouthMuralCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
+      textures,
+    });
+    optimizeStaticGroupByMaterial(galapagosRiberaGroup);
+    scene.add(galapagosRiberaGroup);
+
+    // 2a-peatonal. Iconic cobbled Peatonal 3 de Julio commercial stalls, awnings, bollards & vendors
+    // (runs East-West between Av. 29 de Mayo and Av. Quito, crossing C. Tulcán & C. Ibarra)
+    const peatonal3JulioCoords: [number, number][] = [
+      [-0.25454, -79.16928],
+      [-0.25454, -79.17000],
+      [-0.25454, -79.17034],
+    ];
+    const peatonal3JulioGroup = buildPeatonal3DeJulioMarketGroup({
+      corridorPoints: peatonal3JulioCoords.map(([lat, lon]) => sampleTerrainAt(lat, lon)),
+      sampleGroundY: sampleGroundYAtWorld,
+      textures,
+    });
+    optimizeStaticGroupByMaterial(peatonal3JulioGroup);
+    scene.add(peatonal3JulioGroup);
 
     const resolveSurfaceForMover = (
       wx: number,
@@ -1062,6 +1252,44 @@ export function TerrainViewport3D({
 
       landmarksGroup.add(grp);
       buildingReservedObstacles.push(obb);
+    }
+
+    // 2b-ribera. Authentic Barrio Zaracay 5 hillside stilt dwellings (viviendas sobre pilotes) & community escalinatas
+    // Grounded in Contested Cities (2019), FLACSO Zaracay 5, Tesis FAU-UCE & OSM Node 5368813494 (-0.25589, -79.16618)
+    const zaracayRiberaDwellings: ZaracayRiberaDwellingSpec[] = [
+      // Zaracay 5 Ribera Sur (between Av. Galápagos bridge & Av. Río Toachi bridge)
+      { id: 'z5_rib_1', lat: -0.25624, lon: -79.16692, yawRad: 0.22, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xefe1ba, roofHex: 0x8c4435, hasBlueTank: true },
+      { id: 'z5_rib_2', lat: -0.25616, lon: -79.16656, yawRad: 0.24, widthM: 0.38, depthM: 0.30, floors: 2, wallHex: 0xf2e8d9, roofHex: 0x6b7785, hasBlueTank: false },
+      { id: 'z5_rib_3', lat: -0.25606, lon: -79.16622, yawRad: 0.24, widthM: 0.40, depthM: 0.30, floors: 2, wallHex: 0xe7c8b0, roofHex: 0x7c513e, hasBlueTank: true },
+      { id: 'z5_rib_4', lat: -0.25598, lon: -79.16588, yawRad: 0.25, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xd5e4ef, roofHex: 0x6b7785, hasBlueTank: false },
+      { id: 'z5_rib_5', lat: -0.25648, lon: -79.16672, yawRad: 0.22, widthM: 0.38, depthM: 0.30, floors: 2, wallHex: 0xd8e8dc, roofHex: 0xa44d3a, hasBlueTank: true },
+      { id: 'z5_rib_6', lat: -0.25638, lon: -79.16634, yawRad: 0.22, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xe4e2dc, roofHex: 0x6b7785, hasBlueTank: false },
+      { id: 'z5_rib_7', lat: -0.25628, lon: -79.16596, yawRad: 0.24, widthM: 0.38, depthM: 0.28, floors: 2, wallHex: 0xebe6df, roofHex: 0x3b607a, hasBlueTank: true },
+      { id: 'z5_rib_8', lat: -0.25618, lon: -79.16562, yawRad: 0.26, widthM: 0.35, depthM: 0.27, floors: 1, wallHex: 0xefe1ba, roofHex: 0x7c513e, hasBlueTank: false },
+      // Zaracay Ribera Este (east of Av. Río Toachi overlooking central Río Pove meander)
+      { id: 'z5_est_1', lat: -0.25534, lon: -79.16432, yawRad: 0.34, widthM: 0.38, depthM: 0.30, floors: 2, wallHex: 0xf2e8d9, roofHex: 0x6b7785, hasBlueTank: true },
+      { id: 'z5_est_2', lat: -0.25518, lon: -79.16396, yawRad: 0.36, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xdcb5a2, roofHex: 0xa44d3a, hasBlueTank: false },
+      { id: 'z5_est_3', lat: -0.25502, lon: -79.16362, yawRad: 0.38, widthM: 0.40, depthM: 0.30, floors: 2, wallHex: 0xd5e4ef, roofHex: 0x6b7785, hasBlueTank: true },
+      { id: 'z5_est_4', lat: -0.25484, lon: -79.16328, yawRad: 0.38, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xd8e8dc, roofHex: 0x7c513e, hasBlueTank: false },
+      { id: 'z5_est_5', lat: -0.25462, lon: -79.16296, yawRad: 0.32, widthM: 0.38, depthM: 0.29, floors: 2, wallHex: 0xefe1ba, roofHex: 0x3b607a, hasBlueTank: true },
+      { id: 'z5_est_6', lat: -0.25548, lon: -79.16372, yawRad: 0.34, widthM: 0.36, depthM: 0.28, floors: 1, wallHex: 0xe7c8b0, roofHex: 0x6b7785, hasBlueTank: false },
+    ];
+    const zaracayEscalinatas: { start: [number, number]; end: [number, number] }[] = [
+      { start: [-0.25672, -79.16614], end: [-0.25604, -79.16608] },
+      { start: [-0.25596, -79.16354], end: [-0.25518, -79.16346] },
+    ];
+    const riberaDwellingsGroup = buildZaracayRiberaDwellingsAndEscalinatasGroup({
+      dwellings: zaracayRiberaDwellings,
+      escalinatas: zaracayEscalinatas,
+      projectLatLon: sampleTerrainAt,
+      sampleGroundY: sampleGroundYAtWorld,
+      textures,
+    });
+    optimizeStaticGroupByMaterial(riberaDwellingsGroup);
+    landmarksGroup.add(riberaDwellingsGroup);
+    for (const d of zaracayRiberaDwellings) {
+      const dp = sampleTerrainAt(d.lat, d.lon);
+      buildingReservedObstacles.push(createOBB(d.id, dp.x, dp.z, d.widthM + 0.12, d.depthM + 0.12, d.yawRad));
     }
 
     // Reserve full bridge decks + approach ramps so zero generic buildings spawn near bridge abutments
@@ -1137,7 +1365,7 @@ export function TerrainViewport3D({
         for (let dc = -1; dc <= 1; dc++) {
           const cc = c0 + dc;
           if (cc < 0 || cc >= cols) continue;
-          if (riverMask[rr * cols + cc] > 0) return true;
+          if (liveTerrain.riverMask[rr * cols + cc] > 0) return true;
         }
       }
       return false;
@@ -1475,10 +1703,10 @@ export function TerrainViewport3D({
       // Keep Parque Zaracay plaza & immediate municipal block clear
       if (nx < -8.2 && nz > -3.2 && nz < 2.4) continue;
       // Avoid river center channel and dense road spines
-      const col = Math.round(((nx + WORLD_WIDTH / 2) / WORLD_WIDTH) * (terrain.cols - 1));
-      const row = Math.round(((nz + WORLD_DEPTH / 2) / WORLD_DEPTH) * (terrain.rows - 1));
-      const idxCell = Math.max(0, Math.min(terrain.rows - 1, row)) * terrain.cols + Math.max(0, Math.min(terrain.cols - 1, col));
-      if ((terrain.riverMask[idxCell] ?? 0) > 0.25) continue;
+      const col = Math.round(((nx + WORLD_WIDTH / 2) / WORLD_WIDTH) * (cols - 1));
+      const row = Math.round(((nz + WORLD_DEPTH / 2) / WORLD_DEPTH) * (rows - 1));
+      const idxCell = Math.max(0, Math.min(rows - 1, row)) * cols + Math.max(0, Math.min(cols - 1, col));
+      if ((liveTerrain.riverMask[idxCell] ?? 0) > 0.25) continue;
       const ny = sampleGroundYAtWorld(nx, nz);
       treeMeta.push({
         x: nx,
@@ -1506,10 +1734,11 @@ export function TerrainViewport3D({
     const crownMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.foliageCanopyAlpha,
-      alphaTest: 0.4,
+      alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 0.84,
-      metalness: 0.02,
+      roughness: 0.68,
+      metalness: 0.0,
+      envMapIntensity: 0.30,
     });
     const crownsMainMesh = new THREE.InstancedMesh(crownGeo, crownMat, treeMeta.length);
     const crownsTopMesh = new THREE.InstancedMesh(crownGeo, crownMat, treeMeta.length);
@@ -1713,6 +1942,8 @@ export function TerrainViewport3D({
         uniform sampler2D uDepthTex;
         varying vec2 vWaterUv;
         varying vec3 vWaterWorldPos;
+        varying float vWaveCrest;
+        varying float vWaveSlope;
         ` + shader.vertexShader;
 
       shader.vertexShader = shader.vertexShader.replace(
@@ -1729,12 +1960,35 @@ export function TerrainViewport3D({
           uFloodStage
         );
         vec2 flowDirV = normalize(vec2(-0.92, 0.39));
+        vec2 crossDirV = vec2(-flowDirV.y, flowDirV.x);
         float alongV = dot(position.xz, flowDirV);
-        float crossV = dot(position.xz, vec2(-flowDirV.y, flowDirV.x));
-        float w1 = sin(alongV * 3.4 - uTime * (2.6 * uFlowSpeed) + crossV * 1.3);
-        float w2 = cos(alongV * 6.5 - uTime * (3.8 * uFlowSpeed) - crossV * 2.8);
-        float waveH = (w1 * 0.014 + w2 * 0.008) * uWaveAmp * wetVert;
+        float crossV = dot(position.xz, crossDirV);
+
+        // Strong torrent boosts multi-octave sculpted rolling waves + diagonal standing hydraulic boils
+        float surgePower = mix(0.32, 1.0, uFloodStage);
+        float speedFast = uFlowSpeed * (1.0 + uFloodStage * 0.45);
+        float p1 = alongV * 2.35 - uTime * (3.6 * speedFast) + crossV * 0.95;
+        float p2 = alongV * 4.65 - uTime * (5.4 * speedFast) - crossV * 2.15;
+        float p3 = alongV * 7.80 - uTime * (7.2 * speedFast) + crossV * 3.40;
+        float p4 = alongV * 1.45 - uTime * (2.5 * speedFast) - crossV * 0.55;
+
+        // Sharpened trochoidal/Gerstner crests so heavy flood rollers visibly peak and push forward
+        float s1 = sin(p1);
+        float crest1 = pow(0.5 + 0.5 * s1, 1.75) * 2.0 - 1.0;
+        float s2 = cos(p2);
+        float crest2 = pow(0.5 + 0.5 * s2, 1.55) * 2.0 - 1.0;
+        float s3 = sin(p3);
+        float swell = sin(p4);
+
+        float ampScale = uWaveAmp * wetVert * mix(0.55, 1.45, surgePower);
+        float waveH = (crest1 * 0.044 + crest2 * 0.024 + s3 * 0.012 + swell * 0.026) * ampScale;
+        // Forward Gerstner pinch makes heavy river waves lean downstream
+        float pinch = (cos(p1) * 0.032 + sin(p2) * 0.016) * ampScale * surgePower;
+        transformed.xz += flowDirV * pinch;
         transformed.y += waveH;
+
+        vWaveCrest = clamp((crest1 * 0.55 + crest2 * 0.32 + s3 * 0.18) * 0.5 + 0.5, 0.0, 1.0) * wetVert;
+        vWaveSlope = clamp((cos(p1) * 0.65 - sin(p2) * 0.35) * ampScale * 10.0, -1.0, 1.0);
         vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         `,
       );
@@ -1756,6 +2010,8 @@ export function TerrainViewport3D({
         uniform sampler2D uRiverbedTex;
         varying vec2 vWaterUv;
         varying vec3 vWaterWorldPos;
+        varying float vWaveCrest;
+        varying float vWaveSlope;
 
         float wHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -1786,79 +2042,101 @@ export function TerrainViewport3D({
         float wetAlpha = mix(normalMask, floodMask, uFloodStage);
         if (wetAlpha < 0.02) discard;
 
+        // Heavy suspended earth/clay load increases both with rain AND surging river stage
+        float mudLoad = clamp(max(uSedimentMix, uFloodStage * 0.96), 0.0, 1.0);
         vec2 flowDirF = normalize(vec2(-0.92, 0.39));
         vec2 crossDirF = vec2(-flowDirF.y, flowDirF.x);
         vec2 uvFlow = vec2(dot(vWaterWorldPos.xz, flowDirF), dot(vWaterWorldPos.xz, crossDirF));
-        float tFlow = uTime * (0.42 * uFlowSpeed);
+        float tFlow = uTime * (0.56 * uFlowSpeed * (1.0 + uFloodStage * 0.35));
 
-        // Dual counter-scrolling procedural river ripple normal maps for tangible flowing current & eddies
-        vec3 nTexA = texture2D(uWaterNormalTex, uvFlow * vec2(0.55, 0.92) - vec2(tFlow * 1.15, tFlow * 0.08)).xyz * 2.0 - 1.0;
-        vec3 nTexB = texture2D(uWaterNormalTex, uvFlow * vec2(1.18, 1.75) - vec2(tFlow * 1.75, -tFlow * 0.14)).xyz * 2.0 - 1.0;
-        float microRipple = wNoise(uvFlow * vec2(6.5, 9.0) - vec2(tFlow * 5.2, 0.0));
+        // Dual fast-advected river ripple normals + sculpted 3D wave-slope tilt for bold wave ridges
+        vec3 nTexA = texture2D(uWaterNormalTex, uvFlow * vec2(0.50, 0.88) - vec2(tFlow * 1.45, tFlow * 0.09)).xyz * 2.0 - 1.0;
+        vec3 nTexB = texture2D(uWaterNormalTex, uvFlow * vec2(1.12, 1.65) - vec2(tFlow * 2.25, -tFlow * 0.16)).xyz * 2.0 - 1.0;
+        float microRipple = wNoise(uvFlow * vec2(6.5, 9.0) - vec2(tFlow * 6.4, 0.0));
 
+        float waveBump = mix(0.48, 0.92, uFloodStage);
         vec3 waterN = normalize(vec3(
-          nTexA.x * 0.52 + nTexB.x * 0.38 + (microRipple - 0.5) * 0.14,
+          (nTexA.x * 0.58 + nTexB.x * 0.42 + (microRipple - 0.5) * 0.16) * waveBump + flowDirF.x * vWaveSlope * 0.55,
           1.0,
-          nTexA.y * 0.52 + nTexB.y * 0.38
+          (nTexA.y * 0.58 + nTexB.y * 0.42) * waveBump + flowDirF.y * vWaveSlope * 0.55
         ));
         vec3 viewDir = normalize(cameraPosition - vWaterWorldPos);
         float ndotv = clamp(dot(viewDir, waterN), 0.0, 1.0);
-        float fresnel = clamp(0.05 + 0.95 * pow(1.0 - ndotv, 3.8), 0.0, 0.82);
+        float fresnel = clamp(0.04 + 0.96 * pow(1.0 - ndotv, 3.6), 0.0, 0.78);
 
-        // Beer-Lambert depth absorption + visible refracted rocky riverbed in clear shallow Río Pove flow
-        float depthNorm = clamp(dMeters / 2.2, 0.0, 1.0);
-        vec2 bedUv = vWaterWorldPos.xz * 0.85 + waterN.xz * 0.07;
-        vec3 bedStone = texture2D(uRiverbedTex, bedUv).rgb * vec3(0.55, 0.68, 0.62);
-        vec3 clearShallow = mix(vec3(0.08, 0.28, 0.24), bedStone, 0.48 * (1.0 - depthNorm * 0.75));
-        vec3 clearDeep = vec3(0.02, 0.11, 0.14);
-        vec3 muddyShallow = vec3(0.27, 0.21, 0.13);
-        vec3 muddyDeep = vec3(0.13, 0.095, 0.06);
+        // Swirling suspended Andean red-brown earth, volcanic silt & heavy chocolate mud dragged fast downstream
+        float depthNorm = clamp(dMeters / 1.9, 0.0, 1.0);
+        vec2 bedUv = vWaterWorldPos.xz * 0.85 + waterN.xz * 0.05;
+        vec3 bedStone = texture2D(uRiverbedTex, bedUv).rgb * vec3(0.46, 0.43, 0.31);
+
+        float mudPlumeA = wNoise(uvFlow * vec2(0.95, 1.95) - vec2(tFlow * 1.35, tFlow * 0.08));
+        float mudPlumeB = wNoise(uvFlow * vec2(2.35, 3.80) - vec2(tFlow * 2.10, -tFlow * 0.15) + vec2(mudPlumeA * 1.4, 0.0));
+        float mudSwirl = clamp(mudPlumeA * 0.55 + mudPlumeB * 0.45, 0.0, 1.0);
+
+        vec3 dirtyShallow = mix(vec3(0.21, 0.20, 0.13), bedStone, 0.22 * (1.0 - depthNorm) * (1.0 - mudLoad));
+        dirtyShallow = mix(dirtyShallow, vec3(0.26, 0.22, 0.14), mudSwirl * 0.36);
+        vec3 dirtyDeep = vec3(0.10, 0.11, 0.08);
+
+        // Thick earthy Santo Domingo lahar/mud-water palette: dark chocolate troughs + ochre-terracotta sediment plumes
+        vec3 muddyTrough = vec3(0.15, 0.09, 0.045);
+        vec3 muddyBody = vec3(0.29, 0.18, 0.09);
+        vec3 muddyEarthPlume = vec3(0.42, 0.27, 0.14);
+        vec3 muddySurface = mix(muddyBody, muddyEarthPlume, smoothstep(0.32, 0.78, mudSwirl));
+        vec3 muddyDeep = mix(muddyTrough, muddyBody, mudSwirl * 0.45);
+
         vec3 baseWater = mix(
-          mix(clearShallow, muddyShallow, uSedimentMix),
-          mix(clearDeep, muddyDeep, uSedimentMix),
-          smoothstep(0.05, 0.80, depthNorm)
+          mix(dirtyShallow, muddySurface, mudLoad),
+          mix(dirtyDeep, muddyDeep, mudLoad),
+          smoothstep(0.04, 0.76, depthNorm)
         );
 
-        // Flowing surface current texture & wave slope highlights
+        // Sculpted 3D wave-form shading: visibly darken deep wave troughs and catch wet earthy light on rolling crests
+        float crestShade = (vWaveCrest - 0.48) * (0.28 + uFloodStage * 0.42) + vWaveSlope * 0.14;
+        baseWater *= clamp(1.0 + crestShade, 0.68, 1.38);
+
+        // Thick viscous rolling ridges & churning silt eddies
         float rippleShade = (nTexA.x + nTexB.y) * 0.14 + (microRipple - 0.5) * 0.08;
-        baseWater += mix(vec3(0.05, 0.13, 0.13), vec3(0.08, 0.06, 0.03), uSedimentMix) * rippleShade;
+        baseWater += mix(vec3(0.06, 0.055, 0.035), vec3(0.11, 0.072, 0.036), mudLoad) * rippleShade;
 
-        // Dual-layer scrolling directional foam filaments & turbulent whitewater rapids
-        float foamTexA = texture2D(uWaterFoamTex, uvFlow * vec2(0.42, 0.82) - vec2(tFlow * 1.35, 0.0)).r;
-        float foamTexB = texture2D(uWaterFoamTex, uvFlow * vec2(0.95, 1.45) - vec2(tFlow * 1.95, tFlow * 0.12)).r;
-        float streakVal = foamTexA * 0.62 + foamTexB * 0.38;
+        // Dual-layer fast scrolling turbulent foam filaments & aerated muddy wave crests
+        float foamTexA = texture2D(uWaterFoamTex, uvFlow * vec2(0.40, 0.78) - vec2(tFlow * 1.75, 0.0)).r;
+        float foamTexB = texture2D(uWaterFoamTex, uvFlow * vec2(0.92, 1.48) - vec2(tFlow * 2.55, tFlow * 0.14)).r;
+        float streakVal = foamTexA * 0.58 + foamTexB * 0.42;
 
-        // Subtle sky reflection via physical Fresnel
-        vec3 skyTint = mix(uSkyReflectColor * vec3(0.76, 0.88, 0.98), uSkyReflectColor * 0.78, uSedimentMix);
-        vec3 col = mix(baseWater, skyTint, fresnel * (0.48 - uSedimentMix * 0.20));
+        // Thick muddy water has muted, viscous sky reflection (less glassy mirror, heavier earthy density)
+        vec3 skyTint = mix(uSkyReflectColor * vec3(0.62, 0.64, 0.58), uSkyReflectColor * vec3(0.48, 0.42, 0.34), mudLoad);
+        vec3 col = mix(baseWater, skyTint, fresnel * (0.28 - mudLoad * 0.15));
 
-        // Crisp sun specular sparkles across moving textured ripples
+        // Wet viscous sheen along heavy wave crests (broader oily clay highlight when mudLoad is high)
         vec3 reflDir = reflect(-normalize(uSunDir), waterN);
-        float specTight = pow(max(dot(viewDir, reflDir), 0.0), 96.0) * 1.45 * uSunVis;
-        float specBroad = pow(max(dot(viewDir, reflDir), 0.0), 22.0) * 0.22 * uSunVis;
-        col += vec3(1.0, 0.96, 0.86) * (specTight + specBroad);
+        float specTight = pow(max(dot(viewDir, reflDir), 0.0), mix(82.0, 34.0, mudLoad)) * mix(0.66, 0.42, mudLoad) * uSunVis;
+        float specBroad = pow(max(dot(viewDir, reflDir), 0.0), 14.0) * (0.16 + mudLoad * 0.12) * uSunVis;
+        col += mix(vec3(0.92, 0.88, 0.76), vec3(0.84, 0.72, 0.56), mudLoad) * (specTight + specBroad);
 
         // Subtle warm golden city-light water shimmer during dusk, night, or heavy storm darkness
-        float cityShimmer = smoothstep(0.48, 0.86, streakVal) * uDarkness * (0.14 + fresnel * 0.28);
-        col += vec3(0.96, 0.74, 0.42) * cityShimmer;
+        float cityShimmer = smoothstep(0.48, 0.84, streakVal) * uDarkness * (0.12 + fresnel * 0.22);
+        col += vec3(0.92, 0.70, 0.38) * cityShimmer;
 
-        // Textured lacy shoreline foam & active current whitewater streaks
+        // Frothy dirty ochre-cream whitecaps breaking along fast 3D wave crests & roaring channel rapids
         float shoreBand = smoothstep(0.04, 0.18, wetAlpha) * (1.0 - smoothstep(0.20, 0.48, wetAlpha));
-        float currentStreaks = smoothstep(0.46, 0.82, streakVal) * (0.28 + uFoamIntensity * 0.52);
-        float rapidCrests = smoothstep(0.62, 0.88, foamTexB + abs(nTexA.x) * 0.35) * isChannel * (0.24 + uFoamIntensity * 0.56);
+        float currentStreaks = smoothstep(0.44, 0.80, streakVal) * (0.28 + uFoamIntensity * 0.52);
+        float waveWhitecaps = smoothstep(0.56, 0.88, vWaveCrest + foamTexB * 0.34) * (0.24 + uFloodStage * 0.72);
+        float rapidCrests = smoothstep(0.60, 0.86, foamTexB + abs(nTexA.x) * 0.38) * isChannel * (0.22 + uFoamIntensity * 0.55);
         float foamMask = clamp(
-          shoreBand * smoothstep(0.26, 0.68, streakVal) * (0.58 + uFoamIntensity * 0.35) +
-          currentStreaks * isChannel * 0.42 +
-          rapidCrests * 0.46,
+          shoreBand * smoothstep(0.26, 0.66, streakVal) * (0.55 + uFoamIntensity * 0.36) +
+          currentStreaks * (0.26 + isChannel * 0.22) +
+          waveWhitecaps * 0.58 +
+          rapidCrests * 0.45,
           0.0,
-          0.74
+          0.80
         );
-        vec3 foamCol = mix(vec3(0.86, 0.93, 0.95), vec3(0.70, 0.64, 0.54), uSedimentMix * 0.78);
-        foamCol *= mix(1.0, 0.68, uDarkness * 0.65);
+        vec3 foamCol = mix(vec3(0.72, 0.68, 0.57), vec3(0.64, 0.53, 0.39), mudLoad * 0.88);
+        foamCol *= mix(1.0, 0.64, uDarkness * 0.65);
         col = mix(col, foamCol, foamMask);
 
         diffuseColor.rgb = col;
-        diffuseColor.a = clamp(mix(0.76, 0.96, max(depthNorm, fresnel * 0.5 + uSedimentMix * 0.38)) * wetAlpha, 0.0, 0.96);
+        // Thick muddy surge is dense & opaque (0.99) like heavy silt-laden flash floodwater
+        diffuseColor.a = clamp(mix(0.88, 0.99, max(depthNorm, fresnel * 0.35 + mudLoad * 0.58)) * wetAlpha, 0.0, 0.99);
         `,
       );
     };
@@ -1873,6 +2151,73 @@ export function TerrainViewport3D({
       return new THREE.Vector3(p.x, p.y, p.z);
     });
     const riverCurve = new THREE.CatmullRomCurve3(riverPoints);
+
+    // 5b-0. Progressive 5-Stage Río Pove Flood-Containment Engineering Works for El Niño
+    // Guarded strictly against ALL bridges + approach ramps + stilt houses + urban buildings + streets
+    const containmentObstacles: SolidObstacle2D[] = [
+      ...buildingReservedObstacles,
+      ...filteredBuildingOBBs,
+    ];
+    const isContainmentBlocked = (wx: number, wz: number, pad = 0.24): boolean => {
+      if (isInsideBridgeDeckInterior(wx, wz, bridgeSpans)) return true;
+      if (isPointInsideAnyObstacle(wx, wz, pad, containmentObstacles)) return true;
+      for (let c = 0; c < roadCorridors.length; c++) {
+        const cor = roadCorridors[c];
+        const pts = cor.points;
+        const limit = cor.halfWidth + pad * 0.72;
+        for (let s = 0; s < pts.length - 1; s++) {
+          if (pointToSegmentDistanceXZ(wx, wz, pts[s].x, pts[s].z, pts[s + 1].x, pts[s + 1].z) < limit) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const poveContainment = buildPoveContainmentSystem(
+      riverCurve,
+      sampleGroundYAtWorld,
+      isContainmentBlocked,
+      bridgeSpans,
+      maxAniso,
+      textures.grassTurf,
+      textures.grassTurfNormal,
+    );
+    scene.add(poveContainment.group);
+
+    // 5b-0b. Photorealistic Mapped Sinkholes (Socavones) in Barrio Zaracay & Río Pove seated flush on road/bank surfaces
+    const realisticSocavones = buildRealisticSocavonesLayer(
+      ZARACAY_SOCAVONES,
+      sampleTerrainAt,
+      (wx, wz) => sampleGroundYAtWorld(wx, wz) + 0.068,
+      maxAniso,
+    );
+    scene.add(realisticSocavones.group);
+
+    // 5b-0c. Lightweight 3D Gravity & Buoyancy Physics (collapsing concrete rubble, sinkhole clods & bridge-jamming debris)
+    const sampleWaterSurfaceYAtWorld = (wx: number, wz: number): number | null => {
+      const fx = wx / WORLD_WIDTH + 0.5;
+      const fz = wz / WORLD_DEPTH + 0.5;
+      if (fx < 0 || fx > 1 || fz < 0 || fz > 1) return null;
+      const depthM = bilinearSampleGrid(sceneStateRef.current.flood.depths, rows, cols, fx, fz);
+      if (depthM <= 0.04) return null;
+      return sampleGroundYAtWorld(wx, wz) + depthM * ELEV_SCALE;
+    };
+
+    const socavonPhysicsAnchors = ZARACAY_SOCAVONES.map((s) => {
+      const p = sampleTerrainAt(s.lat, s.lon);
+      return { id: s.id, x: p.x, y: p.y, z: p.z };
+    });
+
+    const gravityPhysics = buildGravityPhysicsSystem(
+      riverCurve,
+      sampleGroundYAtWorld,
+      sampleWaterSurfaceYAtWorld,
+      bridgeSpans,
+      socavonPhysicsAnchors,
+      ELEV_SCALE,
+    );
+    scene.add(gravityPhysics.group);
 
     const boulderGeo = new THREE.DodecahedronGeometry(0.088, 1);
     const boulderMat = new THREE.MeshStandardMaterial({
@@ -1911,69 +2256,232 @@ export function TerrainViewport3D({
     bouldersMesh.computeBoundingSphere();
     scene.add(bouldersMesh);
 
-    // 5c. Riparian Tropical Shrubs, Ferns & Understory along Río Pove Banks & Forest Floor
+    // Shared wind uniforms driving 3D grass blades, riparian monte bushes, and broad veined tropical rosettes
+    const grassUniforms = {
+      uTime: { value: 0 },
+      uWindVec: { value: new THREE.Vector2(0.7, 0.7) },
+      uWindStrength: { value: 0.25 },
+    };
+
+    const isNearRoadCorridor = (wx: number, wz: number): boolean => {
+      for (let c = 0; c < roadCorridors.length; c++) {
+        const cor = roadCorridors[c];
+        const pts = cor.points;
+        const limit = cor.halfWidth + 0.15;
+        for (let s = 0; s < pts.length - 1; s++) {
+          if (pointToSegmentDistanceXZ(wx, wz, pts[s].x, pts[s].z, pts[s + 1].x, pts[s + 1].z) < limit) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    // 5c. Dense Lush Riparian Monte, Ferns & Understory along Río Pove Banks & Forest Floor
     const bushGeo = createTropicalBushClusterGeometry();
     const bushMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: textures.foliageCanopyAlpha,
-      alphaTest: 0.42,
+      alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 0.90,
+      roughness: 0.68,
       metalness: 0.0,
-      envMapIntensity: 0.22,
+      envMapIntensity: 0.30,
     });
+    bushMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.uniforms.uWindVec = grassUniforms.uWindVec;
+      shader.uniforms.uWindStrength = grassUniforms.uWindStrength;
+      shader.vertexShader =
+        `
+        uniform float uTime;
+        uniform vec2 uWindVec;
+        uniform float uWindStrength;
+        ` + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 bushWorldXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+        #else
+          vec2 bushWorldXZ = vec2(0.0);
+        #endif
+        float bushH = clamp(position.y / 0.28, 0.0, 1.0);
+        float bushPhase = uTime * (1.35 + uWindStrength * 2.1) + bushWorldXZ.x * 0.7 + bushWorldXZ.y * 0.55;
+        float bushBend = bushH * bushH * (0.010 + uWindStrength * 0.028) * sin(bushPhase);
+        transformed.x += uWindVec.x * bushBend;
+        transformed.z += uWindVec.y * bushBend;
+        `,
+      );
+    };
+
     const bushMesh = new THREE.InstancedMesh(bushGeo, bushMat, RIPARIAN_BUSH_COUNT);
-    for (let i = 0; i < RIPARIAN_BUSH_COUNT; i++) {
+    bushMesh.receiveShadow = !isSoftwareGl;
+    let bushPlaced = 0;
+    for (let i = 0; i < RIPARIAN_BUSH_COUNT * 2 && bushPlaced < RIPARIAN_BUSH_COUNT; i++) {
       let bx: number;
       let bz: number;
-      if (i < 170) {
-        // Dense lush riverbank shrubs lining both sides of Río Pove
-        const t = hashSeed(i * 7.1 + 0.13);
+      const isRiverbank = bushPlaced < Math.floor(RIPARIAN_BUSH_COUNT * 0.68);
+      if (isRiverbank) {
+        // Thick multi-tier emerald monte lining both banks of Río Pove right down to the water boulders
+        const t = hashSeed(i * 7.13 + 0.13);
         const side = i % 2 === 0 ? 1 : -1;
-        const offset = side * (0.58 + hashSeed(i * 11.3 + 2.1) * 0.95);
+        const offset = side * (0.40 + Math.pow(hashSeed(i * 11.37 + 2.1), 0.85) * 1.45);
         riverCurve.getPointAt(t, _curvePt);
         riverCurve.getTangentAt(t, _curveTan);
         _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
         bx = _curvePt.x + _lateralDir.x * offset;
         bz = _curvePt.z + _lateralDir.z * offset;
       } else {
-        // Forest floor understory shrubs clustered around real tree trunks
+        // Shaded tropical understory monte clustered around tree trunks & green hillsides
         const tm = treeMeta[(i * 7) % treeMeta.length];
-        const ang = hashSeed(i * 13.7) * Math.PI * 2;
-        const rad = 0.14 + hashSeed(i * 5.3) * 0.28;
+        const ang = hashSeed(i * 13.71) * Math.PI * 2;
+        const rad = 0.15 + hashSeed(i * 5.33) * 0.55;
         bx = tm.x + Math.cos(ang) * rad;
         bz = tm.z + Math.sin(ang) * rad;
       }
-      const by = sampleGroundYAtWorld(bx, bz);
-      const s = 0.65 + hashSeed(i * 17.9 + 1.4) * 0.85;
-      _dummy.position.set(bx, by - 0.01, bz);
-      _dummy.rotation.set(0, hashSeed(i * 9.7) * Math.PI * 2, 0);
-      _dummy.scale.set(s * 1.15, s * 0.95, s * 1.15);
-      _dummy.updateMatrix();
-      bushMesh.setMatrixAt(i, _dummy.matrix);
+      if (isInsideBridgeDeckInterior(bx, bz, bridgeSpans)) continue;
+      if (isNearRoadCorridor(bx, bz)) continue;
+      if (isPointInsideAnyObstacle(bx, bz, 0.08, buildingAndLandmarkObstacles)) continue;
 
-      const shade = 0.58 + hashSeed(i * 23.1) * 0.42;
-      _color.setRGB(shade * 0.78, shade * 1.0, shade * 0.66);
-      bushMesh.setColorAt(i, _color);
+      const by = sampleGroundYAtWorld(bx, bz);
+      const s = isRiverbank
+        ? 0.72 + hashSeed(i * 17.9 + 1.4) * 0.98
+        : 0.65 + hashSeed(i * 17.9 + 1.4) * 0.85;
+      _dummy.position.set(bx, by - 0.015, bz);
+      _dummy.rotation.set(
+        (hashSeed(i * 4.3) - 0.5) * 0.14,
+        hashSeed(i * 9.7) * Math.PI * 2,
+        (hashSeed(i * 6.1) - 0.5) * 0.14,
+      );
+      _dummy.scale.set(s * 1.24, s * 0.98, s * 1.24);
+      _dummy.updateMatrix();
+      bushMesh.setMatrixAt(bushPlaced, _dummy.matrix);
+
+      // Vibrant Santo Domingo sunlit lime-emerald -> deep humid shade tint variation
+      const shade = 0.68 + hashSeed(i * 23.1) * 0.36;
+      const limeMix = hashSeed(i * 31.7);
+      _color.setRGB(
+        shade * (0.76 + limeMix * 0.20),
+        shade * (0.98 + limeMix * 0.06),
+        shade * (0.64 + limeMix * 0.10),
+      );
+      bushMesh.setColorAt(bushPlaced, _color);
+      bushPlaced++;
     }
+    bushMesh.count = bushPlaced;
     bushMesh.instanceMatrix.needsUpdate = true;
     if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
     bushMesh.computeBoundingSphere();
     scene.add(bushMesh);
 
-    // 5d. Real 3D Instanced Chocó-Andino Tropical Grass Field (wind-animated blades replacing flat GPS green areas)
-    const grassUniforms = {
-      uTime: { value: 0 },
-      uWindVec: { value: new THREE.Vector2(0.7, 0.7) },
-      uWindStrength: { value: 0.25 },
+    // 5c-2. Glossy Deeply-Veined Broad Tropical Leaf Rosettes (bijao / platanillo / oreja de elefante)
+    // lining Río Pove banks & beneath the Sendero Ecológico boardwalks (matching real Río Pove flora)
+    const broadLeafGeo = createBroadTropicalLeafClusterGeometry();
+    const broadLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.broadTropicalLeafAlpha,
+      alphaTest: 0.38,
+      side: THREE.DoubleSide,
+      roughness: 0.54,
+      metalness: 0.0,
+      envMapIntensity: 0.36,
+    });
+    broadLeafMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.uniforms.uWindVec = grassUniforms.uWindVec;
+      shader.uniforms.uWindStrength = grassUniforms.uWindStrength;
+      shader.vertexShader =
+        `
+        uniform float uTime;
+        uniform vec2 uWindVec;
+        uniform float uWindStrength;
+        ` + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec2 leafWorldXZ = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+        #else
+          vec2 leafWorldXZ = vec2(0.0);
+        #endif
+        float leafTip = clamp(length(position.xz) / 0.34, 0.0, 1.0);
+        float leafPhase = uTime * (1.2 + uWindStrength * 1.8) + leafWorldXZ.x * 0.9 + leafWorldXZ.y * 0.7;
+        float leafSway = leafTip * leafTip * (0.012 + uWindStrength * 0.032) * sin(leafPhase);
+        transformed.x += uWindVec.x * leafSway;
+        transformed.z += uWindVec.y * leafSway;
+        transformed.y += leafSway * 0.35;
+        `,
+      );
     };
+
+    const broadLeafMesh = new THREE.InstancedMesh(broadLeafGeo, broadLeafMat, BROAD_LEAF_COUNT);
+    broadLeafMesh.receiveShadow = !isSoftwareGl;
+    let broadLeafPlaced = 0;
+    for (let i = 0; i < BROAD_LEAF_COUNT * 2 && broadLeafPlaced < BROAD_LEAF_COUNT; i++) {
+      let lx: number;
+      let lz: number;
+      const alongRiver = broadLeafPlaced < Math.floor(BROAD_LEAF_COUNT * 0.76);
+      if (alongRiver) {
+        const t = hashSeed(i * 6.37 + 0.41);
+        const side = i % 2 === 0 ? 1 : -1;
+        const offset = side * (0.34 + Math.pow(hashSeed(i * 12.91 + 1.7), 0.82) * 1.18);
+        riverCurve.getPointAt(t, _curvePt);
+        riverCurve.getTangentAt(t, _curveTan);
+        _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
+        lx = _curvePt.x + _lateralDir.x * offset;
+        lz = _curvePt.z + _lateralDir.z * offset;
+      } else {
+        const tm = treeMeta[(i * 11) % treeMeta.length];
+        const ang = hashSeed(i * 15.13) * Math.PI * 2;
+        const rad = 0.16 + hashSeed(i * 8.47) * 0.48;
+        lx = tm.x + Math.cos(ang) * rad;
+        lz = tm.z + Math.sin(ang) * rad;
+      }
+      if (isInsideBridgeDeckInterior(lx, lz, bridgeSpans)) continue;
+      if (isNearRoadCorridor(lx, lz)) continue;
+      if (isPointInsideAnyObstacle(lx, lz, 0.06, buildingAndLandmarkObstacles)) continue;
+
+      const ly = sampleGroundYAtWorld(lx, lz);
+      const s = alongRiver
+        ? 0.72 + hashSeed(i * 19.3 + 0.7) * 0.92
+        : 0.62 + hashSeed(i * 19.3 + 0.7) * 0.78;
+      _dummy.position.set(lx, ly - 0.012, lz);
+      _dummy.rotation.set(
+        (hashSeed(i * 3.7) - 0.5) * 0.12,
+        hashSeed(i * 10.9) * Math.PI * 2,
+        (hashSeed(i * 7.3) - 0.5) * 0.12,
+      );
+      _dummy.scale.set(s * 1.15, s * 1.05, s * 1.15);
+      _dummy.updateMatrix();
+      broadLeafMesh.setMatrixAt(broadLeafPlaced, _dummy.matrix);
+
+      const v = 0.76 + hashSeed(i * 27.1) * 0.28;
+      const fresh = hashSeed(i * 14.3);
+      _color.setRGB(
+        v * (0.84 + fresh * 0.18),
+        v * (0.98 + fresh * 0.05),
+        v * (0.82 + fresh * 0.10),
+      );
+      broadLeafMesh.setColorAt(broadLeafPlaced, _color);
+      broadLeafPlaced++;
+    }
+    broadLeafMesh.count = broadLeafPlaced;
+    broadLeafMesh.instanceMatrix.needsUpdate = true;
+    if (broadLeafMesh.instanceColor) broadLeafMesh.instanceColor.needsUpdate = true;
+    broadLeafMesh.computeBoundingSphere();
+    scene.add(broadLeafMesh);
+
+    // 5d. Real 3D Instanced Santo Domingo Tropical Grass Field (dense broad blades replacing flat GPS green areas)
     const grassGeo = createGrassTuftGeometry();
     const grassMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.92,
+      roughness: 0.84,
       metalness: 0.0,
-      envMapIntensity: 0.18,
+      envMapIntensity: 0.22,
       side: THREE.DoubleSide,
     });
     grassMat.onBeforeCompile = (shader) => {
@@ -1995,7 +2503,7 @@ export function TerrainViewport3D({
         #else
           vec2 grassWorldXZ = vec2(0.0);
         #endif
-        float bladeH = clamp(position.y / 0.14, 0.0, 1.0);
+        float bladeH = clamp(position.y / 0.15, 0.0, 1.0);
         float swayPhase = uTime * (1.8 + uWindStrength * 2.6) + grassWorldXZ.x * 0.85 + grassWorldXZ.y * 0.65;
         float gust = (sin(swayPhase) * 0.65 + sin(swayPhase * 2.1 + 1.3) * 0.35);
         float bend = bladeH * bladeH * (0.016 + uWindStrength * 0.048) * gust;
@@ -2005,61 +2513,50 @@ export function TerrainViewport3D({
       );
     };
 
-    const isNearRoadCorridor = (wx: number, wz: number): boolean => {
-      for (let c = 0; c < roadCorridors.length; c++) {
-        const cor = roadCorridors[c];
-        const pts = cor.points;
-        const limit = cor.halfWidth + 0.15;
-        for (let s = 0; s < pts.length - 1; s++) {
-          if (pointToSegmentDistanceXZ(wx, wz, pts[s].x, pts[s].z, pts[s + 1].x, pts[s + 1].z) < limit) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    const grassMatrices: THREE.Matrix4[] = [];
-    const grassColors: THREE.Color[] = [];
+    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_TUFT_MAX_COUNT + 360);
+    grassMesh.receiveShadow = !isSoftwareGl;
+    let grassPlaced = 0;
     const tryAddGrassTuft = (gx: number, gz: number, seed: number, heightMul = 1.0) => {
-      if (grassMatrices.length >= GRASS_TUFT_MAX_COUNT) return;
+      if (grassPlaced >= GRASS_TUFT_MAX_COUNT) return;
       if (Math.abs(gx) > WORLD_WIDTH * 0.485 || Math.abs(gz) > WORLD_DEPTH * 0.485) return;
       const fx = gx / WORLD_WIDTH + 0.5;
       const fz = gz / WORLD_DEPTH + 0.5;
-      const rm = bilinearSampleGrid(riverMask, rows, cols, fx, fz);
+      const rm = bilinearSampleGrid(liveTerrain.riverMask, rows, cols, fx, fz);
       if (rm > 0.36) return;
+      if (isInsideBridgeDeckInterior(gx, gz, bridgeSpans)) return;
       if (isPointInsideAnyObstacle(gx, gz, 0.12, buildingAndLandmarkObstacles)) return;
       if (isNearRoadCorridor(gx, gz)) return;
 
       const gy = sampleGroundYAtWorld(gx, gz);
-      const s = (0.68 + hashSeed(seed * 13.7 + 2.1) * 0.65) * heightMul;
+      const s = (0.70 + hashSeed(seed * 13.7 + 2.1) * 0.68) * heightMul;
       _dummy.position.set(gx, gy - 0.008, gz);
       _dummy.rotation.set(
-        (hashSeed(seed * 3.1) - 0.5) * 0.16,
+        (hashSeed(seed * 3.1) - 0.5) * 0.18,
         hashSeed(seed * 9.3) * Math.PI * 2,
-        (hashSeed(seed * 5.7) - 0.5) * 0.16,
+        (hashSeed(seed * 5.7) - 0.5) * 0.18,
       );
-      _dummy.scale.set(s * 1.35, s * 0.58, s * 1.35);
+      _dummy.scale.set(s * 1.42, s * 0.64, s * 1.42);
       _dummy.updateMatrix();
-      grassMatrices.push(_dummy.matrix.clone());
+      grassMesh.setMatrixAt(grassPlaced, _dummy.matrix);
 
+      // Photographic Santo Domingo chartreuse-emerald grama color variation
       const v1 = hashSeed(seed * 17.3 + 4.2);
       const v2 = hashSeed(seed * 29.1 + 1.9);
-      const tone = 0.54 + v1 * 0.34;
-      grassColors.push(
-        new THREE.Color(
-          tone * (0.34 + v2 * 0.16),
-          tone * (0.58 + v1 * 0.18),
-          tone * (0.20 + v2 * 0.10),
-        ),
+      const tone = 0.64 + v1 * 0.34;
+      _color.setRGB(
+        tone * (0.42 + v2 * 0.18),
+        tone * (0.72 + v1 * 0.22),
+        tone * (0.20 + v2 * 0.09),
       );
+      grassMesh.setColorAt(grassPlaced, _color);
+      grassPlaced++;
     };
 
-    // 1) Lush riverbank meadows along both sides of Río Pove
-    for (let i = 0; i < 2350; i++) {
+    // 1) Dense riverbank grass & emerald herb carpets along both sides of Río Pove
+    for (let i = 0; i < 4400; i++) {
       const t = hashSeed(i * 4.71 + 0.19);
       const side = i % 2 === 0 ? 1 : -1;
-      const offset = side * (0.48 + Math.pow(hashSeed(i * 11.13 + 3.7), 0.78) * 3.2);
+      const offset = side * (0.36 + Math.pow(hashSeed(i * 11.13 + 3.7), 0.72) * 3.45);
       riverCurve.getPointAt(t, _curvePt);
       riverCurve.getTangentAt(t, _curveTan);
       _lateralDir.set(-_curveTan.z, 0, _curveTan.x).normalize();
@@ -2067,19 +2564,19 @@ export function TerrainViewport3D({
         _curvePt.x + _lateralDir.x * offset,
         _curvePt.z + _lateralDir.z * offset,
         i + 100,
-        1.04,
+        1.12,
       );
     }
 
-    // 2) Green hillside understory & clearings around every tropical tree
-    for (let i = 0; i < 2950; i++) {
+    // 2) Green hillside understory, embankments & clearings around every tropical tree
+    for (let i = 0; i < 4600; i++) {
       const tm = treeMeta[i % treeMeta.length];
       const ang = hashSeed(i * 17.9 + 1.3) * Math.PI * 2;
-      const rad = 0.14 + hashSeed(i * 23.3 + 5.7) * 1.65;
-      tryAddGrassTuft(tm.x + Math.cos(ang) * rad, tm.z + Math.sin(ang) * rad, i + 5000, 0.92);
+      const rad = 0.12 + hashSeed(i * 23.3 + 5.7) * 1.85;
+      tryAddGrassTuft(tm.x + Math.cos(ang) * rad, tm.z + Math.sin(ang) * rad, i + 5000, 0.96);
     }
 
-    // 3) Parque Zaracay garden beds & Redondel Pío XII lawn tufts
+    // 3) Parque Zaracay garden beds & Redondel Pío XII manicured tropical grama tufts
     const parkLawnCenters: Array<[number, number, number, number]> = [
       [plazaPos.x + 0.72, plazaPos.z - 0.8, 0.34, 0.34],
       [plazaPos.x + 0.72, plazaPos.z + 0.8, 0.34, 0.34],
@@ -2089,52 +2586,65 @@ export function TerrainViewport3D({
     ];
     for (let p = 0; p < parkLawnCenters.length; p++) {
       const [cx, cz, rx, rz] = parkLawnCenters[p];
-      for (let k = 0; k < 44; k++) {
+      for (let k = 0; k < 72; k++) {
         const sIdx = 12000 + p * 100 + k;
         const gx = cx + (hashSeed(sIdx * 6.1) - 0.5) * rx * 1.8;
         const gz = cz + (hashSeed(sIdx * 8.3) - 0.5) * rz * 1.8;
         const gy = sampleGroundYAtWorld(gx, gz) + (p < 4 ? 0.08 : 0.055);
-        const sc = 0.62 + hashSeed(sIdx * 12.7) * 0.42;
+        const sc = 0.64 + hashSeed(sIdx * 12.7) * 0.44;
         _dummy.position.set(gx, gy, gz);
         _dummy.rotation.set(0, hashSeed(sIdx * 3.9) * Math.PI * 2, 0);
-        _dummy.scale.set(sc * 1.1, sc * 0.85, sc * 1.1);
+        _dummy.scale.set(sc * 1.15, sc * 0.85, sc * 1.15);
         _dummy.updateMatrix();
-        grassMatrices.push(_dummy.matrix.clone());
-        grassColors.push(new THREE.Color(0.32, 0.64 + hashSeed(sIdx * 2.3) * 0.18, 0.22));
+        grassMesh.setMatrixAt(grassPlaced, _dummy.matrix);
+        _color.setRGB(0.38, 0.74 + hashSeed(sIdx * 2.3) * 0.18, 0.22);
+        grassMesh.setColorAt(grassPlaced, _color);
+        grassPlaced++;
       }
     }
 
-    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, Math.max(1, grassMatrices.length));
-    grassMesh.receiveShadow = !isSoftwareGl;
-    for (let i = 0; i < grassMatrices.length; i++) {
-      grassMesh.setMatrixAt(i, grassMatrices[i]);
-      grassMesh.setColorAt(i, grassColors[i]);
-    }
+    grassMesh.count = grassPlaced;
     grassMesh.instanceMatrix.needsUpdate = true;
     if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
     grassMesh.computeBoundingSphere();
     scene.add(grassMesh);
 
-    // 5e. Dynamic Warm Urban Street/Plaza PointLights (switch on smoothly during dark storms, dusk & night)
+    // 5e. Dynamic Warm Urban Street/Plaza PointLights (elevated well above rooftops to avoid blown-out ceiling spots)
     const urbanNightLightCoords: Array<[number, number, number]> = [
-      [plazaPos.x, plazaPos.y + 1.85, plazaPos.z],
-      [-9.4, sampleGroundYAtWorld(-9.4, -0.8) + 1.9, -0.8],
-      [-5.2, sampleGroundYAtWorld(-5.2, -3.5) + 1.9, -3.5],
-      [-4.0, sampleGroundYAtWorld(-4.0, 2.2) + 1.9, 2.2],
-      [bridgeSpans[0]?.centerX ?? -3.0, (bridgeSpans[0]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[0]?.centerZ ?? 1.5],
-      [bridgeSpans[1]?.centerX ?? 3.0, (bridgeSpans[1]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[1]?.centerZ ?? 0.5],
-      [bridgeSpans[2]?.centerX ?? 0.4, (bridgeSpans[2]?.centerTopY ?? 2.0) + 1.75, bridgeSpans[2]?.centerZ ?? 1.0],
-      [7.2, sampleGroundYAtWorld(7.2, -0.4) + 1.9, -0.4],
+      [plazaPos.x, plazaPos.y + 2.8, plazaPos.z],
+      [-9.4, sampleGroundYAtWorld(-9.4, -0.8) + 3.1, -0.8],
+      [-5.2, sampleGroundYAtWorld(-5.2, -3.5) + 2.9, -3.5],
+      [-4.0, sampleGroundYAtWorld(-4.0, 2.2) + 2.9, 2.2],
+      [bridgeSpans[0]?.centerX ?? -3.0, (bridgeSpans[0]?.centerTopY ?? 2.0) + 2.5, bridgeSpans[0]?.centerZ ?? 1.5],
+      [bridgeSpans[1]?.centerX ?? 3.0, (bridgeSpans[1]?.centerTopY ?? 2.0) + 2.5, bridgeSpans[1]?.centerZ ?? 0.5],
+      [bridgeSpans[2]?.centerX ?? 0.4, (bridgeSpans[2]?.centerTopY ?? 2.0) + 2.5, bridgeSpans[2]?.centerZ ?? 1.0],
+      [7.2, sampleGroundYAtWorld(7.2, -0.4) + 2.9, -0.4],
     ];
     const urbanNightLights: THREE.PointLight[] = urbanNightLightCoords.map(([lx, ly, lz]) => {
-      const pt = new THREE.PointLight(0xffc978, 0, 9.5, 1.55);
+      const pt = new THREE.PointLight(0xffd28a, 0, 10.5, 1.75);
       pt.position.set(lx, ly, lz);
       scene.add(pt);
       return pt;
     });
 
-    // 7. Volumetric 360-Degree Cumulus Cloud Deck (soft billowing billboards visible across every horizon)
+    // 7. Volumetric 360-Degree Cumulus Cloud Deck (2 shared SpriteMaterials across all 88 puffs -> 100% identical look, zero material bloat)
     const cloudsGroup = new THREE.Group();
+    const cloudBaseMat = new THREE.SpriteMaterial({
+      map: textures.cloudPuffSoft,
+      color: _cloudDayBase.clone(),
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
+      fog: false,
+    });
+    const cloudCrownMat = new THREE.SpriteMaterial({
+      map: textures.cloudPuffSoft,
+      color: _cloudDayCrown.clone(),
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      fog: false,
+    });
     const volumetricClouds: VolumetricCloudPuff[] = [];
     for (let c = 0; c < CLOUD_CLUSTER_COUNT; c++) {
       // Distribute clouds around a full 360-degree panoramic ring + mid-sky canopy
@@ -2148,15 +2658,7 @@ export function TerrainViewport3D({
       for (let p = 0; p < PUFFS_PER_CLOUD; p++) {
         const sIdx = c * PUFFS_PER_CLOUD + p;
         const isShadowBase = p === 0;
-        const mat = new THREE.SpriteMaterial({
-          map: textures.cloudPuffSoft,
-          color: isShadowBase ? _cloudDayBase.clone() : _cloudDayCrown.clone(),
-          transparent: true,
-          opacity: isShadowBase ? 0.74 : 0.88,
-          depthWrite: false,
-          fog: false,
-        });
-        const sprite = new THREE.Sprite(mat);
+        const sprite = new THREE.Sprite(isShadowBase ? cloudBaseMat : cloudCrownMat);
         const ox = isShadowBase ? 0 : (hashSeed(sIdx * 3.7 + 1) - 0.5) * 6.4;
         const oy = isShadowBase ? -0.75 : 0.2 + hashSeed(sIdx * 5.9 + 2) * 1.35;
         const oz = (hashSeed(sIdx * 8.3 + 3) - 0.5) * 3.4;
@@ -2171,7 +2673,6 @@ export function TerrainViewport3D({
 
         volumetricClouds.push({
           sprite,
-          mat,
           baseX,
           baseY,
           baseZ,
@@ -2371,6 +2872,19 @@ export function TerrainViewport3D({
       });
     }
     scene.add(pedestriansGroup);
+
+    // Parallel emotional & hydrodynamic flood-sweep state for all 54 pedestrians (pure 3D motion, zero text bubbles)
+    const pedSimStates = pedestrians.map((_, idx) => ({
+      swept: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vz: 0,
+      yaw: 0,
+      emotion: 'calm' as 'calm' | 'rain_hurry' | 'panic' | 'help',
+      hasUmbrella: idx % 5 !== 0 && idx % 5 !== 3,
+    }));
 
     // 9b. Street Vendors (Vendedores Ambulantes) & Seated Urban Park-Bench Characters
     const streetCharactersGroup = new THREE.Group();
@@ -2618,9 +3132,9 @@ export function TerrainViewport3D({
 
       const { row: ur, col: uc, label: uLabel } = state.selectedPoint;
       const uPos = gridToWorld(ur, uc, rows, cols);
-      const uElev = state.terrain.elevations[ur * cols + uc];
+      const uElev = liveTerrain.elevations[ur * cols + uc];
       const uWater = state.flood.depths[ur * cols + uc];
-      _projVec.set(uPos.x, elevToWorldY(uElev + uWater, minElevation) + 2.2, uPos.z).project(camera);
+      _projVec.set(uPos.x, elevToWorldY(uElev + uWater, liveTerrain.minElevation) + 2.2, uPos.z).project(camera);
       const uScreenX = ((_projVec.x + 1) / 2) * w;
       const uScreenY = ((-_projVec.y + 1) / 2) * h;
       if (
@@ -2648,18 +3162,10 @@ export function TerrainViewport3D({
         const sx = ((_projVec.x + 1) / 2) * w;
         const sy = ((-_projVec.y + 1) / 2) * h;
         const isTarget = state.route.targetShelter?.id === s.id;
-        const nearBridge = BRIDGES.some((bridge) => {
-          const meanLat = ((s.lat + bridge.lat) / 2) * Math.PI / 180;
-          return Math.hypot((s.lat - bridge.lat) * 111_320, (s.lon - bridge.lon) * 111_320 * Math.cos(meanLat)) < 125;
-        });
         if (_projVec.z < 1 && _projVec.z > -1 && sx >= 48 && sx <= w - 48 && sy >= 64 && sy <= h - 90) {
           candidates.push({
             id: s.id,
-            text: nearBridge
-              ? `${s.name} (cerca de puente · verificar)`
-              : isTarget
-                ? `${s.name} (ruta candidata)`
-                : `${s.name} (sitio candidato)`,
+            text: isTarget ? `${s.name} (Meta)` : s.name,
             kind: 'shelter',
             x: sx,
             y: sy,
@@ -2669,11 +3175,35 @@ export function TerrainViewport3D({
         }
       }
 
+      // Project active (unrepaired) mapped Socavones so every real sinkhole point is immediately legible
+      if (state.showSocavones) {
+        const repairedSet = new Set(state.repairedSocavonIds);
+        for (const soc of state.socavones) {
+          if (repairedSet.has(soc.id)) continue;
+          const anchor = realisticSocavones.getAnchorWorld(soc.id);
+          if (!anchor) continue;
+          _projVec.set(anchor.x, anchor.y + 0.42, anchor.z).project(camera);
+          const sx = ((_projVec.x + 1) / 2) * w;
+          const sy = ((-_projVec.y + 1) / 2) * h;
+          if (_projVec.z < 1 && _projVec.z > -1 && sx >= 48 && sx <= w - 48 && sy >= 64 && sy <= h - 90) {
+            candidates.push({
+              id: `soc-${soc.id}`,
+              text: `Socavón · ${soc.street}`,
+              kind: 'socavon',
+              x: sx,
+              y: sy,
+              visible: true,
+              priority: soc.severity === 'critico' ? 2.4 : 1.7,
+            });
+          }
+        }
+      }
+
       candidates.sort((a, b) => b.priority - a.priority);
       const placed: ProjectedLabel[] = [];
       for (const cand of candidates) {
         const overlaps = placed.some(
-          (p) => Math.abs(p.x - cand.x) < 156 && Math.abs(p.y - cand.y) < 30,
+          (p) => Math.abs(p.x - cand.x) < 148 && Math.abs(p.y - cand.y) < 28,
         );
         if (!overlaps) {
           placed.push({
@@ -2690,15 +3220,37 @@ export function TerrainViewport3D({
       setLabels(placed);
     };
 
-    const getActiveWeatherInput = (): WeatherLightingInput | undefined => {
-      const { liveWeather: lw, useLiveWeatherAtmo: useLive } = sceneStateRef.current;
-      if (!lw || !useLive) return undefined;
+    const getActiveWeatherInput = (): WeatherLightingInput => {
+      const {
+        liveWeather: lw,
+        useLiveWeatherAtmo: useLive,
+        manualHour: mHour,
+      } = sceneStateRef.current;
+      // Default to Santo Domingo's real current local hour unless the user picks a manual hour in Controles
+      const currentLocalHour =
+        typeof mHour === 'number'
+          ? ((mHour % 24) + 24) % 24
+          : (lw?.localHour ?? getEcuadorLocalHour(new Date()));
+      const currentIsDay =
+        typeof mHour === 'number'
+          ? currentLocalHour >= 6.0 && currentLocalHour <= 18.4
+          : lw
+            ? lw.isDay
+            : currentLocalHour >= 6.0 && currentLocalHour <= 18.4;
+      if (lw && useLive) {
+        return {
+          cloudCoverPct: lw.cloudCoverPct,
+          localHour: currentLocalHour,
+          isDay: currentIsDay,
+          windSpeedKmh: lw.windSpeedKmh,
+          windDirectionDeg: lw.windDirectionDeg,
+        };
+      }
       return {
-        cloudCoverPct: lw.cloudCoverPct,
-        localHour: lw.localHour,
-        isDay: lw.isDay,
-        windSpeedKmh: lw.windSpeedKmh,
-        windDirectionDeg: lw.windDirectionDeg,
+        localHour: currentLocalHour,
+        isDay: currentIsDay,
+        windSpeedKmh: lw?.windSpeedKmh,
+        windDirectionDeg: lw?.windDirectionDeg,
       };
     };
 
@@ -2838,13 +3390,100 @@ export function TerrainViewport3D({
     };
 
     const updateStreetLife = (elapsedSec: number, dtSec: number) => {
-      const { flood: curFlood, rain24hMm: curRain } = sceneStateRef.current;
-      const showUmbrellas = curRain > 12;
+      const { flood: curFlood, rain24hMm: curRain, riverRiseM: curRiseNow } = sceneStateRef.current;
+      const isRaining = curRain >= 14;
+      const isHeavyRain = curRain >= 28;
+      const activeHour = getActiveWeatherInput().localHour ?? getEcuadorLocalHour(new Date());
+      const busesInService = isSantoDomingoBusOperatingHour(activeHour);
 
-      // Articulated Multi-Part Pedestrians
+      // Articulated Multi-Part Pedestrians with Rain Emotions & Flood-Sweep Rescue Reactions
       for (let i = 0; i < pedestrians.length; i++) {
         const p = pedestrians[i];
-        p.t += p.dir * p.speed * dtSec;
+        const ps = pedSimStates[i];
+
+        // If already being swept away by floodwater, carry fast downstream with unmistakable SOS flailing & water splashes!
+        if (ps.swept) {
+          const { groundY: swG, depthM: swDepth } = sampleHeightAtWorld(ps.x, ps.z, curFlood.depths);
+          if (curRiseNow < 1.32 || swDepth < 0.14) {
+            // Flood receded (or Integral containment engaged) -> return pedestrian safely to dry sidewalk
+            ps.swept = false;
+            ps.emotion = isRaining ? 'rain_hurry' : 'calm';
+            p.rig.splashRing.visible = false;
+            p.rig.shadow.visible = true;
+          } else {
+            const flow = computeRiverFlowVectorXZ(ps.x, ps.z, riverWorldPts);
+            const dragSpeed = Math.max(
+              1.15,
+              Math.min(2.9, swDepth * 1.95 + Math.max(0, curRiseNow - 1.35) * 0.48),
+            );
+            ps.vx = THREE.MathUtils.damp(ps.vx, flow.fx * dragSpeed, 3.4, dtSec);
+            ps.vz = THREE.MathUtils.damp(ps.vz, flow.fz * dragSpeed, 3.4, dtSec);
+            ps.x += ps.vx * dtSec;
+            ps.z += ps.vz * dtSec;
+            // Spin & turn torso frantically looking toward banks for rescue while swept fast downstream
+            ps.yaw += Math.sin(elapsedSec * 2.8 + p.phase) * 2.2 * dtSec + (i % 2 === 0 ? 0.65 : -0.65) * dtSec;
+
+            // Respawn upstream on original sidewalk if washed past western corridor boundary
+            if (
+              ps.x < -WORLD_WIDTH * 0.47 ||
+              ps.x > WORLD_WIDTH * 0.47 ||
+              ps.z < -WORLD_DEPTH * 0.47 ||
+              ps.z > WORLD_DEPTH * 0.47
+            ) {
+              ps.swept = false;
+              ps.emotion = 'calm';
+              p.rig.splashRing.visible = false;
+              p.rig.shadow.visible = true;
+            } else {
+              const waterSurfaceY = swG + Math.max(0.08, swDepth * ELEV_SCALE);
+              const struggleBob = Math.sin(elapsedSec * 9.5 + p.phase) * 0.032;
+              ps.y = waterSurfaceY - 0.085 + struggleBob;
+              ps.emotion = 'help';
+
+              p.rig.group.visible = true;
+              p.rig.shadow.visible = false;
+              p.rig.splashRing.visible = true;
+              const splashPulse = 0.85 + Math.abs(Math.sin(elapsedSec * 12.5 + p.phase)) * 0.72;
+              p.rig.splashRing.scale.set(splashPulse, 1, splashPulse);
+              p.rig.splashRing.rotation.z = elapsedSec * 6.5 + p.phase;
+
+              p.rig.group.position.set(ps.x, ps.y, ps.z);
+              p.rig.group.rotation.order = 'YXZ';
+              p.rig.group.rotation.set(
+                -0.46 + Math.sin(elapsedSec * 7.2 + p.phase) * 0.22,
+                ps.yaw,
+                Math.cos(elapsedSec * 8.4 + p.phase) * 0.34,
+              );
+              p.rig.group.scale.setScalar(p.scale);
+
+              // Expressive two-handed SOS rescue wave: both arms stretched high & flapping wide overhead!
+              const fastWave = Math.sin(elapsedSec * 16.5 + p.phase);
+              const flapOut = Math.abs(Math.sin(elapsedSec * 11.2 + p.phase));
+              const flapAlt = Math.abs(Math.cos(elapsedSec * 11.2 + p.phase));
+              p.rig.leftArm.rotation.x = -2.92 + fastWave * 0.48;
+              p.rig.rightArm.rotation.x = -2.92 - fastWave * 0.48;
+              p.rig.leftArm.rotation.z = -0.32 - flapOut * 0.68;
+              p.rig.rightArm.rotation.z = 0.32 + flapAlt * 0.68;
+              // Rapid kicking legs trying to stay afloat in rushing mud torrent
+              p.rig.leftLeg.rotation.x = Math.sin(elapsedSec * 13.5 + p.phase) * 0.82;
+              p.rig.rightLeg.rotation.x = -Math.sin(elapsedSec * 13.5 + p.phase) * 0.82;
+              p.rig.umbrella.visible = false;
+              continue;
+            }
+          }
+        }
+
+        const rainSpeedBoost = isHeavyRain
+          ? ps.hasUmbrella
+            ? 1.55
+            : 1.98
+          : isRaining
+            ? ps.hasUmbrella
+              ? 1.32
+              : 1.65
+            : 1.0;
+
+        p.t += p.dir * p.speed * rainSpeedBoost * dtSec;
         if (p.closed) {
           p.t = ((p.t % 1) + 1) % 1;
         } else {
@@ -2875,29 +3514,88 @@ export function TerrainViewport3D({
         const wx = resolved.x;
         const wz = resolved.z;
 
-        const { depthM } = sampleHeightAtWorld(wx, wz, curFlood.depths);
-        const isSubmerged = !bridgeSample.onDeck && depthM > 0.42;
+        const { groundY: samplePedG, depthM } = sampleHeightAtWorld(wx, wz, curFlood.depths);
+        const sweptByFlood = !bridgeSample.onDeck && depthM > 0.22 && curRiseNow >= 1.48;
 
-        p.rig.group.visible = !isSubmerged;
-        if (isSubmerged) continue;
+        if (sweptByFlood) {
+          ps.swept = true;
+          ps.x = wx;
+          ps.z = wz;
+          ps.y = samplePedG + depthM * ELEV_SCALE - 0.08;
+          ps.vx = 0;
+          ps.vz = 0;
+          ps.yaw = yaw;
+          ps.emotion = 'help';
+          p.rig.group.visible = true;
+          p.rig.shadow.visible = false;
+          p.rig.splashRing.visible = true;
+          p.rig.umbrella.visible = false;
+          continue;
+        }
+
+        const nearFloodPanic = !bridgeSample.onDeck && depthM > 0.08 && curRiseNow >= 1.5;
+        ps.emotion = nearFloodPanic ? 'panic' : isRaining ? 'rain_hurry' : 'calm';
 
         const surfY = isOnBridgeSpan
           ? bridgeSample.y + (bridgeSample.onDeck ? 0.058 : 0.02)
           : sampleGroundYAtWorld(wx, wz) + 0.042;
-        const stride = Math.sin(elapsedSec * 7.5 + p.phase);
-        const bob = Math.abs(stride) * 0.008;
+        const strideFreq = nearFloodPanic ? 14.0 : isHeavyRain ? 11.4 : isRaining ? 9.5 : 7.5;
+        const stride = Math.sin(elapsedSec * strideFreq + p.phase);
+        const bob = Math.abs(stride) * (nearFloodPanic ? 0.016 : 0.008);
 
-        p.rig.group.position.set(wx, surfY + bob, wz);
-        p.rig.group.rotation.y = yaw;
+        ps.x = wx;
+        ps.y = surfY + bob;
+        ps.z = wz;
+
+        p.rig.group.visible = true;
+        p.rig.shadow.visible = true;
+        p.rig.splashRing.visible = false;
+        p.rig.group.position.set(wx, ps.y, wz);
+        p.rig.group.rotation.order = 'YXZ';
+        // Lean forward hurrying in rain or panicking away from rising water
+        const forwardLean = nearFloodPanic
+          ? 0.24
+          : isRaining
+            ? ps.hasUmbrella
+              ? 0.1
+              : 0.2
+            : 0;
+        p.rig.group.rotation.set(forwardLean, yaw, 0);
         p.rig.group.scale.setScalar(p.scale);
 
-        // Natural opposing arm & leg stride cycle
-        const legAngle = stride * 0.58;
+        const legAngle = stride * (nearFloodPanic ? 0.8 : isRaining ? 0.68 : 0.58);
         p.rig.leftLeg.rotation.x = legAngle;
         p.rig.rightLeg.rotation.x = -legAngle;
-        p.rig.leftArm.rotation.x = -legAngle * 0.65;
-        p.rig.rightArm.rotation.x = showUmbrellas ? -0.85 : legAngle * 0.65;
-        p.rig.umbrella.visible = showUmbrellas;
+
+        if (nearFloodPanic) {
+          // Panicked arm waving overhead while sprinting away from rising Río Pove floodwater
+          p.rig.leftArm.rotation.x = -2.75 + Math.sin(elapsedSec * 14 + p.phase) * 0.38;
+          p.rig.leftArm.rotation.z = -0.35 - Math.abs(Math.sin(elapsedSec * 11 + p.phase)) * 0.52;
+          p.rig.rightArm.rotation.x = legAngle * 0.85;
+          p.rig.rightArm.rotation.z = 0.15;
+          p.rig.umbrella.visible = false;
+        } else if (isRaining && !ps.hasUmbrella) {
+          // Shielding head with BOTH hands tucked over crown while sprinting through downpour
+          p.rig.leftArm.rotation.x = -2.38;
+          p.rig.rightArm.rotation.x = -2.32;
+          p.rig.leftArm.rotation.z = 0.42;
+          p.rig.rightArm.rotation.z = -0.42;
+          p.rig.umbrella.visible = false;
+        } else if (isRaining && ps.hasUmbrella) {
+          // Bracing umbrella against Santo Domingo tropical rain
+          p.rig.leftArm.rotation.x = -legAngle * 0.75;
+          p.rig.leftArm.rotation.z = 0;
+          p.rig.rightArm.rotation.x = -0.95;
+          p.rig.rightArm.rotation.z = 0;
+          p.rig.umbrella.visible = true;
+        } else {
+          // Calm natural walking cycle
+          p.rig.leftArm.rotation.x = -legAngle * 0.65;
+          p.rig.rightArm.rotation.x = legAngle * 0.65;
+          p.rig.leftArm.rotation.z = 0;
+          p.rig.rightArm.rotation.z = 0;
+          p.rig.umbrella.visible = false;
+        }
       }
 
       // Update all 3D Traffic Light LED states synchronously with traffic signal controller
@@ -2922,6 +3620,7 @@ export function TerrainViewport3D({
         },
         trafficSignals,
         elapsedSec,
+        busesInService,
       );
 
       // 10a. Real Hydrodynamic Bridge Stress & Extreme-Surge Structural Displacement
@@ -2955,7 +3654,7 @@ export function TerrainViewport3D({
         }
       }
 
-      // 10b. Hydrodynamic Riverbank Tree Bending, Uprooting & Downstream Rafting
+      // 10b. Subtle Elastic Sway for Rooted Riverbank Trees (never uprooted or swept away)
       if (curRise > 1.55 || anyTreesDisplaced) {
         let stillDisplaced = false;
         for (let i = 0; i < dynamicRiparianTrees.length; i++) {
@@ -2963,73 +3662,41 @@ export function TerrainViewport3D({
           const { depthM: bankDepth } = sampleHeightAtWorld(dtTree.baseX, dtTree.baseZ, curFlood.depths);
           const resp = evaluateTreeHydraulicResponse(bankDepth, curRise, dtTree.rootResistance);
 
-          if (curRise < 1.5) {
-            // Smoothly restore trees to upright rooted positions when flood returns to Normal
-            dtTree.uprooted = false;
-            dtTree.x = dtTree.baseX;
-            dtTree.z = dtTree.baseZ;
-            dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, 0, 4.5, dtSec);
-            if (dtTree.leanRad < 0.01) dtTree.leanRad = 0;
-            else stillDisplaced = true;
-          } else {
-            if (resp.uprooted) {
-              dtTree.uprooted = true;
-            }
-            if (dtTree.uprooted) {
-              stillDisplaced = true;
-              dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, 1.38, 3.2, dtSec);
-              const flow = computeRiverFlowVectorXZ(dtTree.x, dtTree.z, riverWorldPts);
-              const driftSpeed = (0.95 + Math.max(0, curRise - 2.4) * 0.55) * dtSec;
-              dtTree.x += flow.fx * driftSpeed;
-              dtTree.z += flow.fz * driftSpeed;
-              dtTree.spinYaw += dtSec * (0.45 + dtTree.vFrac * 0.5);
-              // Recycle floating tree cleanly upstream when it washes past western boundary
-              if (
-                dtTree.x < -WORLD_WIDTH * 0.48 ||
-                dtTree.z > WORLD_DEPTH * 0.48 ||
-                dtTree.z < -WORLD_DEPTH * 0.48
-              ) {
-                dtTree.x = dtTree.baseX;
-                dtTree.z = dtTree.baseZ;
-              }
-            } else {
-              dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, resp.leanRad, 3.5, dtSec);
-              if (dtTree.leanRad > 0.01) stillDisplaced = true;
-            }
-          }
+          dtTree.uprooted = false;
+          dtTree.x = dtTree.baseX;
+          dtTree.z = dtTree.baseZ;
 
-          const { groundY, depthM } = sampleHeightAtWorld(dtTree.x, dtTree.z, curFlood.depths);
-          const flow = computeRiverFlowVectorXZ(dtTree.x, dtTree.z, riverWorldPts);
+          const targetLean = curRise < 1.5 ? 0 : Math.min(0.18, resp.leanRad);
+          dtTree.leanRad = THREE.MathUtils.damp(dtTree.leanRad, targetLean, 4.0, dtSec);
+          if (dtTree.leanRad < 0.005) dtTree.leanRad = 0;
+          else stillDisplaced = true;
+
+          const flow = computeRiverFlowVectorXZ(dtTree.baseX, dtTree.baseZ, riverWorldPts);
           const flowYaw = Math.atan2(flow.fx, flow.fz);
           const s = dtTree.s;
-          const yPos = dtTree.uprooted
-            ? groundY + Math.max(0.05, depthM * ELEV_SCALE) + Math.sin(elapsedSec * 3.8 + i) * 0.025
-            : dtTree.baseY;
-          const leanX = Math.sin(dtTree.leanRad) * 0.24 * s * flow.fx;
-          const leanZ = Math.sin(dtTree.leanRad) * 0.24 * s * flow.fz;
-          const tiltRotX = dtTree.uprooted
-            ? 1.38
-            : (dtTree.vFrac2 - 0.5) * 0.14 + dtTree.leanRad;
-          const yawUse = dtTree.uprooted ? dtTree.spinYaw : flowYaw;
+          const yPos = dtTree.baseY;
+          const leanX = Math.sin(dtTree.leanRad) * 0.14 * s * flow.fx;
+          const leanZ = Math.sin(dtTree.leanRad) * 0.14 * s * flow.fz;
+          const tiltRotX = (dtTree.vFrac2 - 0.5) * 0.12 + dtTree.leanRad;
 
-          _dummy.position.set(dtTree.x + leanX * 0.45, yPos + (dtTree.uprooted ? 0.04 : 0.15 * s), dtTree.z + leanZ * 0.45);
-          _dummy.rotation.set(tiltRotX, yawUse, (dtTree.vFrac - 0.5) * 0.14);
+          _dummy.position.set(dtTree.baseX + leanX * 0.35, yPos + 0.15 * s, dtTree.baseZ + leanZ * 0.35);
+          _dummy.rotation.set(tiltRotX, flowYaw, (dtTree.vFrac - 0.5) * 0.12);
           _dummy.scale.set(s * 0.96, s * 1.08, s * 0.96);
           _dummy.updateMatrix();
           trunksMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
 
-          _dummy.position.set(dtTree.x + leanX * 1.15, yPos + (dtTree.uprooted ? 0.08 : 0.36 * s * Math.cos(dtTree.leanRad * 0.65)), dtTree.z + leanZ * 1.15);
-          _dummy.rotation.set(tiltRotX * 0.92, yawUse * 0.85, (dtTree.vFrac2 - 0.5) * 0.18);
+          _dummy.position.set(dtTree.baseX + leanX * 0.85, yPos + 0.36 * s * Math.cos(dtTree.leanRad * 0.6), dtTree.baseZ + leanZ * 0.85);
+          _dummy.rotation.set(tiltRotX * 0.85, flowYaw * 0.85, (dtTree.vFrac2 - 0.5) * 0.14);
           _dummy.scale.set(s * 1.56, s * 1.18, s * 1.48);
           _dummy.updateMatrix();
           crownsMainMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
 
           _dummy.position.set(
-            dtTree.x + leanX * 1.45 + Math.cos(dtTree.ang) * 0.09 * s,
-            yPos + (dtTree.uprooted ? 0.11 : 0.47 * s * Math.cos(dtTree.leanRad * 0.7)),
-            dtTree.z + leanZ * 1.45 + Math.sin(dtTree.ang) * 0.09 * s,
+            dtTree.baseX + leanX * 1.1 + Math.cos(dtTree.ang) * 0.09 * s,
+            yPos + 0.47 * s * Math.cos(dtTree.leanRad * 0.65),
+            dtTree.baseZ + leanZ * 1.1 + Math.sin(dtTree.ang) * 0.09 * s,
           );
-          _dummy.rotation.set(tiltRotX * 0.85, yawUse * 1.3 + 1.1, (dtTree.vFrac - 0.5) * 0.2);
+          _dummy.rotation.set(tiltRotX * 0.8, flowYaw * 1.3 + 1.1, (dtTree.vFrac - 0.5) * 0.16);
           _dummy.scale.set(s * 1.04, s * 0.86, s * 1.0);
           _dummy.updateMatrix();
           crownsTopMesh.setMatrixAt(dtTree.idx, _dummy.matrix);
@@ -3040,11 +3707,17 @@ export function TerrainViewport3D({
         anyTreesDisplaced = stillDisplaced;
       }
 
-      // 10c. Vehicles & Urban Buses (with Real Cox/FEMA Hydrodynamic Flood Sweep Physics!)
+      // 10c. Vehicles & Urban Buses (with Real 05:30–19:00 Santo Domingo Bus Schedule & Cox/FEMA Flood Sweep Physics!)
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
         const rig = vehicleRigs[i];
         const sw = vehicleSweepStates[i];
+        if (v.kind === 'bus' && !busesInService) {
+          rig.group.visible = false;
+          sw.swept = false;
+          continue;
+        }
+        rig.group.visible = true;
         const bridgeSample = resolveSurfaceForMover(v.x, v.z, v.isBridge);
         const onBridgeStructure = v.isBridge && (bridgeSample.onDeck || bridgeSample.inApproach);
         const matchedBridgeEntry = bridgeSample.span
@@ -3185,14 +3858,52 @@ export function TerrainViewport3D({
       frameId = window.setTimeout(poll, 5);
     };
 
+    let loopActive = false;
+    let bomboliFlyElapsedSec = 0;
+
     const tick = () => {
-      if (disposed) return;
+      if (disposed) {
+        loopActive = false;
+        return;
+      }
+      if (pausedRef.current || document.hidden) {
+        loopActive = false;
+        return;
+      }
+      loopActive = true;
       const now = performance.now();
       const elapsedSec = (now - startTimeMs) / 1000;
-      const dt = Math.min(0.25, Math.max(0.001, (now - lastTimeMs) / 1000));
+      const dt = Math.min(0.12, Math.max(0.001, (now - lastTimeMs) / 1000));
       lastTimeMs = now;
 
-      if (tourRunning) {
+      const curIntroPhase = introPhaseRef.current;
+
+      if (curIntroPhase === 'bomboli') {
+        // Serene atmospheric lookout pose on Mirador Cerro Bombolí (620 msnm) looking 106° ESE over Santo Domingo
+        const breatheX = Math.sin(elapsedSec * 0.24) * 0.18;
+        const breatheY = Math.sin(elapsedSec * 0.19) * 0.06;
+        camera.position.set(
+          BOMBOLI_INTRO_POSE.pos[0] + breatheX * 0.4,
+          BOMBOLI_INTRO_POSE.pos[1] + breatheY,
+          BOMBOLI_INTRO_POSE.pos[2] + breatheX,
+        );
+        controls.target.set(...BOMBOLI_INTRO_POSE.target);
+        camera.lookAt(controls.target);
+      } else if (curIntroPhase === 'flying') {
+        // 3.2s cubic easeInOutCubic fly-over descending ~3.0 km ESE from Cerro Bombolí into Barrio Zaracay (60 FPS)
+        bomboliFlyElapsedSec += dt;
+        const pose = evaluateBomboliFlyoverPose(bomboliFlyElapsedSec / BOMBOLI_FLYOVER_DURATION_SEC);
+        camera.position.set(pose.pos.x, pose.pos.y, pose.pos.z);
+        controls.target.set(pose.target.x, pose.target.y, pose.target.z);
+        camera.lookAt(controls.target);
+        if (pose.done) {
+          introPhaseRef.current = 'active';
+          controls.enabled = true;
+          syncOrbitControlsOnce();
+          lastLabelSyncMs = 0;
+          onIntroFlyoverCompleteRef.current?.();
+        }
+      } else if (tourRunning) {
         if (tourIntroActive) {
           tourIntroElapsedSec += dt;
           const pose = interpolateCameraPose(
@@ -3258,19 +3969,30 @@ export function TerrainViewport3D({
       grassUniforms.uTime.value = elapsedSec;
       updateWeatherAnimations(elapsedSec, dt);
       updateStreetLife(elapsedSec, dt);
+      cerroBomboli.update(elapsedSec);
+      poveContainment.update(containmentStageRef.current, elapsedSec, dt, {
+        mode: structureTestModeRef.current === 'hormigon_rigido' ? 'rigid_concrete' : 'containment',
+        rigidDistress: rigidConcreteDistressRef.current,
+      });
+      gravityPhysics.update({
+        elapsedSec,
+        dt,
+        riverRiseM: sceneStateRef.current.riverRiseM,
+        rain24hMm: sceneStateRef.current.rain24hMm,
+        rigidConcreteDistress: rigidConcreteDistressRef.current,
+        isRigidConcreteActive: structureTestModeRef.current === 'hormigon_rigido',
+        containmentStage: containmentStageRef.current,
+        repairedSocavonIds: sceneStateRef.current.repairedSocavonIds,
+      });
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
 
-      if (now - lastLabelSyncMs > 125) {
+      if (curIntroPhase === 'active' && now - lastLabelSyncMs > 160) {
         lastLabelSyncMs = now;
         projectLabels();
       }
 
-      if (now - lastAudioSyncMs > 250) {
+      if (curIntroPhase === 'active' && now - lastAudioSyncMs > 300) {
         lastAudioSyncMs = now;
         onCameraZoneChangeRef.current?.({ x: controls.target.x, z: controls.target.z });
       }
@@ -3281,6 +4003,80 @@ export function TerrainViewport3D({
         frameId = requestAnimationFrame(tick);
       }
     };
+
+    syncIntroPhaseRef.current = (phase: 'bomboli' | 'flying' | 'active') => {
+      introPhaseRef.current = phase;
+      if (phase === 'bomboli') {
+        tourRunning = false;
+        tourIntroActive = false;
+        camAnimActive = false;
+        bomboliFlyElapsedSec = 0;
+        controls.enabled = false;
+        camera.position.set(...BOMBOLI_INTRO_POSE.pos);
+        controls.target.set(...BOMBOLI_INTRO_POSE.target);
+        camera.lookAt(controls.target);
+        sceneFog.density = 0.0028;
+        setLabels([]);
+      } else if (phase === 'flying') {
+        tourRunning = false;
+        tourIntroActive = false;
+        camAnimActive = false;
+        bomboliFlyElapsedSec = 0;
+        controls.enabled = false;
+        sceneFog.density = 0.0032;
+        setLabels([]);
+      } else {
+        controls.enabled = true;
+        updateDynamicScene();
+        lastLabelSyncMs = 0;
+      }
+    };
+
+    const syncSuspendState = () => {
+      if (disposed) return;
+      const shouldSuspend = Boolean(pausedRef.current || document.hidden);
+      const w = container.clientWidth || 1200;
+      const h = container.clientHeight || 720;
+
+      if (shouldSuspend) {
+        if (frameId) {
+          cancelAnimationFrame(frameId);
+          clearTimeout(frameId);
+          frameId = 0;
+        }
+        loopActive = false;
+        if (!isBufferSuspended) {
+          isBufferSuspended = true;
+          renderer.shadowMap.autoUpdate = false;
+          // Compress off-screen WebGL drawingBuffer (~80% VRAM reduction) while keeping CSS layout unchanged
+          renderer.setPixelRatio(0.5);
+          renderer.setSize(w, h, false);
+        }
+      } else {
+        if (isBufferSuspended) {
+          isBufferSuspended = false;
+          renderer.setPixelRatio(activePixelRatio);
+          renderer.setSize(w, h, false);
+          if (!isSoftwareGl) {
+            renderer.shadowMap.autoUpdate = true;
+            renderer.shadowMap.needsUpdate = true;
+          }
+        }
+        if (!loopActive) {
+          lastTimeMs = performance.now();
+          tick();
+        }
+      }
+    };
+    const resumeLoop = () => {
+      syncSuspendState();
+    };
+    resumeLoopRef.current = resumeLoop;
+    syncSuspendStateRef.current = syncSuspendState;
+    const onVisibilityChange = () => {
+      syncSuspendState();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     const updateDynamicScene = () => {
       const {
@@ -3330,49 +4126,44 @@ export function TerrainViewport3D({
       renderer.toneMappingExposure = filmic.exposure;
       terrainUniforms.uWetness.value = filmic.wetness;
       boulderMat.roughness = 0.86 - filmic.wetness * 0.36;
-      if (bloomPass) {
-        bloomPass.strength = filmic.bloomStrength;
-        bloomPass.threshold = filmic.bloomThreshold;
-      }
-      if (colorGradePass) {
-        colorGradePass.uniforms.uStormMix.value = Math.max(atmo.cloudDarkness, filmic.nightMix * 0.85);
-      }
 
       _color.setHex(filmic.fogHex);
       scene.background = _color.clone();
       sceneFog.color.copy(_color);
-      sceneFog.density = atmo.fogDensity + filmic.nightMix * 0.0022;
+      sceneFog.density =
+        introPhaseRef.current === 'active'
+          ? atmo.fogDensity + filmic.nightMix * 0.0022
+          : 0.0028;
 
-      // Dynamically tint volumetric cloud layers (sunlit cumulus -> sunset -> storm overcast -> night sky)
+      // Sync photorealistic 3D Socavones layer visibility & repaired states
+      const { showSocavones: curShowSoc, repairedSocavonIds: curRepaired } = sceneStateRef.current;
+      realisticSocavones.sync(curShowSoc, curRepaired);
+
+      // Dynamically tint the 2 shared volumetric cloud materials (sunlit cumulus -> sunset -> storm overcast -> night sky)
       const cloudToneDark = Math.max(atmo.cloudDarkness, filmic.cloudCover * 0.55);
-      for (let i = 0; i < volumetricClouds.length; i++) {
-        const cp = volumetricClouds[i];
-        if (cp.isShadowBase) {
-          cp.mat.color
-            .copy(_cloudDayBase)
-            .lerp(_cloudStormBase, cloudToneDark)
-            .lerp(_colorB.setHex(0x182336), filmic.nightMix * 0.88);
-          cp.mat.opacity = (0.36 + filmic.cloudCover * 0.54) * (1 - filmic.nightMix * 0.35);
-        } else {
-          cp.mat.color
-            .copy(_cloudDayCrown)
-            .lerp(_colorB.setHex(0xf8b684), filmic.sunsetMix * 0.65)
-            .lerp(_cloudStormCrown, cloudToneDark)
-            .lerp(_colorB.setHex(0x24334b), filmic.nightMix * 0.85);
-          cp.mat.opacity = (0.44 + filmic.cloudCover * 0.48) * (1 - filmic.nightMix * 0.35);
-        }
-      }
+      cloudBaseMat.color
+        .copy(_cloudDayBase)
+        .lerp(_cloudStormBase, cloudToneDark)
+        .lerp(_colorB.setHex(0x182336), filmic.nightMix * 0.88);
+      cloudBaseMat.opacity = (0.36 + filmic.cloudCover * 0.54) * (1 - filmic.nightMix * 0.35);
+
+      cloudCrownMat.color
+        .copy(_cloudDayCrown)
+        .lerp(_colorB.setHex(0xf8b684), filmic.sunsetMix * 0.65)
+        .lerp(_cloudStormCrown, cloudToneDark)
+        .lerp(_colorB.setHex(0x24334b), filmic.nightMix * 0.85);
+      cloudCrownMat.opacity = (0.44 + filmic.cloudCover * 0.48) * (1 - filmic.nightMix * 0.35);
 
       // Dynamic wet asphalt reflections + warm dusk/night/storm urban lighting (streetlamps, windows, headlights, point lights)
       roadNetwork.setRainWetness(Math.max(atmo.rainIntensity, filmic.wetness));
       roadNetwork.setDarkness(filmic.darknessFactor);
 
       const urbanGlow = Math.max(0, Math.min(1, (filmic.darknessFactor - 0.18) / 0.50));
-      wallCommMat.emissiveIntensity = urbanGlow * 1.45;
-      wallResMat.emissiveIntensity = urbanGlow * 1.25;
-      wallModMat.emissiveIntensity = urbanGlow * 1.55;
+      wallCommMat.emissiveIntensity = urbanGlow * 1.15;
+      wallResMat.emissiveIntensity = urbanGlow * 1.0;
+      wallModMat.emissiveIntensity = urbanGlow * 1.2;
 
-      const urbanLightIntensity = urbanGlow * (3.1 + filmic.nightMix * 1.9);
+      const urbanLightIntensity = urbanGlow * (1.75 + filmic.nightMix * 1.15);
       for (let i = 0; i < urbanNightLights.length; i++) {
         urbanNightLights[i].intensity = urbanLightIntensity;
       }
@@ -3386,19 +4177,18 @@ export function TerrainViewport3D({
       grassUniforms.uWindVec.value.set(filmic.windX, filmic.windZ);
       grassUniforms.uWindStrength.value = filmic.windStrength;
 
+      // Smoothly transition from strictly channel-confined Normal river (0.0) to active flood overflow (1.0)
+      const floodStage = Math.max(0, Math.min(1, (curRise - 1.35) / 0.85));
       waterUniforms.uFlowSpeed.value = flowParams.flowSpeed;
       waterUniforms.uWaveAmp.value = flowParams.waveAmp;
       waterUniforms.uFoamIntensity.value = flowParams.foamIntensity;
-      waterUniforms.uSedimentMix.value = atmo.sedimentMix;
+      waterUniforms.uSedimentMix.value = Math.max(atmo.sedimentMix, floodStage * 0.94);
       waterUniforms.uSunVis.value = filmic.sunVisibility;
       waterUniforms.uDarkness.value = filmic.darknessFactor;
       waterUniforms.uSunDir.value.copy(_sunDir);
       waterUniforms.uSkyReflectColor.value
         .setHex(filmic.skyMidHex)
         .lerp(_colorB.setHex(filmic.skyHorizonHex), 0.35);
-
-      // Smoothly transition from strictly channel-confined Normal river (0.0) to active flood overflow (1.0)
-      const floodStage = Math.max(0, Math.min(1, (curRise - 1.35) / 0.85));
       waterUniforms.uFloodStage.value = floodStage;
 
       const wPos = waterGeo.attributes.position as THREE.BufferAttribute;
@@ -3409,10 +4199,10 @@ export function TerrainViewport3D({
         for (let c = 0; c < wCols; c++) {
           const fx = c / (wCols - 1);
           const idx = r * wCols + c;
-          const groundElev = bilinearSampleGrid(elevations, rows, cols, fx, fz);
-          const groundY = elevToWorldY(groundElev, minElevation);
+          const groundElev = bilinearSampleGrid(liveTerrain.elevations, rows, cols, fx, fz);
+          const groundY = elevToWorldY(groundElev, liveTerrain.minElevation);
           const d = bilinearSampleGrid(curFlood.depths, rows, cols, fx, fz);
-          const rm = bilinearSampleGrid(riverMask, rows, cols, fx, fz);
+          const rm = bilinearSampleGrid(liveTerrain.riverMask, rows, cols, fx, fz);
 
           if (floodStage < 0.05) {
             // Normal conditions: water flows strictly down inside the carved Río Pove channel bed,
@@ -3439,7 +4229,7 @@ export function TerrainViewport3D({
         rows,
         cols,
         curFlood.depths,
-        riverMask,
+        liveTerrain.riverMask,
         flowParams.flowSpeed,
         waterDepthBytes,
       );
@@ -3473,13 +4263,12 @@ export function TerrainViewport3D({
       }
       if (terraceRoofsMesh.instanceColor) terraceRoofsMesh.instanceColor.needsUpdate = true;
 
-      while (sheltersGroup.children.length > 0) {
-        sheltersGroup.remove(sheltersGroup.children.pop()!);
-      }
+      disposeObject3D(sheltersGroup, { disposeTextures: false });
+      sheltersGroup.clear();
       for (const s of curShelters) {
         const sp = sampleTerrainAt(s.lat, s.lon);
         const isDry = curFlood.depths[sp.row * cols + sp.col] < 0.15;
-        const grp = buildShelterBeaconGroup(isDry);
+        const grp = buildShelterBeaconGroup(isDry, s.category);
         // Offset Parque Zaracay beacon outside the hero plaza frame on Av. 29 de Mayo corner
         const ox = s.id === 'parque_zaracay' ? 2.15 : 0;
         const oz = s.id === 'parque_zaracay' ? -3.15 : 0;
@@ -3490,28 +4279,24 @@ export function TerrainViewport3D({
         sheltersGroup.add(grp);
       }
 
-      while (userPinGroup.children.length > 0) {
-        userPinGroup.remove(userPinGroup.children.pop()!);
-      }
+      disposeObject3D(userPinGroup, { disposeTextures: false });
+      userPinGroup.clear();
       const { row: ur, col: uc } = curPoint;
       const uDepth = curFlood.depths[ur * cols + uc];
       const pinGrp = buildUserPinGroup(uDepth >= 0.15);
       const uPos = gridToWorld(ur, uc, rows, cols);
-      const uY = elevToWorldY(elevations[ur * cols + uc] + uDepth, minElevation);
+      const uY = elevToWorldY(liveTerrain.elevations[ur * cols + uc] + uDepth, liveTerrain.minElevation);
       pinGrp.position.set(uPos.x, uY, uPos.z);
       userPinGroup.add(pinGrp);
 
-      while (routeGroup.children.length > 0) {
-        const ch = routeGroup.children.pop() as THREE.Mesh;
-        ch.geometry?.dispose();
-        if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
-        else ch.material?.dispose();
-        routeGroup.remove(ch);
-      }
+      disposeObject3D(routeGroup, { disposeTextures: false });
+      routeGroup.clear();
       if (curRoute.path.length >= 2) {
         const pts = curRoute.path.map((p) => {
           const { x, z } = gridToWorld(p.row, p.col, rows, cols);
-          const y = elevToWorldY(elevations[p.row * cols + p.col] + p.depthM, minElevation) + 0.14;
+          const y =
+            elevToWorldY(liveTerrain.elevations[p.row * cols + p.col] + p.depthM, liveTerrain.minElevation) +
+            0.14;
           return new THREE.Vector3(x, y, z);
         });
         const curve = new THREE.CatmullRomCurve3(pts);
@@ -3530,11 +4315,86 @@ export function TerrainViewport3D({
     };
 
     updateDynamicSceneRef.current = updateDynamicScene;
+    applyTerrainElevationRef.current = (nextTerrain: TerrainModel) => {
+      if (disposed) return;
+      if (nextTerrain.rows !== rows || nextTerrain.cols !== cols) return;
+      liveTerrain = nextTerrain;
+      syncTerrainMeshHeights();
+      updateDynamicScene();
+    };
     animateCameraToRef.current = (preset: CameraPresetId) => {
       tourRunning = false;
       tourIntroActive = false;
       const cfg = CAMERA_PRESETS[preset];
       const safe = sanitizeCameraGoal(cfg.pos, cfg.target, sampleGroundYAtWorld, 1.25, 2.6);
+      if (isSoftwareGl) {
+        camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
+        controls.target.set(safe.target.x, safe.target.y, safe.target.z);
+        camera.lookAt(controls.target);
+        syncOrbitControlsOnce();
+        lastLabelSyncMs = 0;
+      } else {
+        camStartPos.x = camera.position.x;
+        camStartPos.y = camera.position.y;
+        camStartPos.z = camera.position.z;
+        camStartTarget.x = controls.target.x;
+        camStartTarget.y = controls.target.y;
+        camStartTarget.z = controls.target.z;
+        camGoalPos.x = safe.pos.x;
+        camGoalPos.y = safe.pos.y;
+        camGoalPos.z = safe.pos.z;
+        camGoalTarget.x = safe.target.x;
+        camGoalTarget.y = safe.target.y;
+        camGoalTarget.z = safe.target.z;
+        camAnimElapsedSec = 0;
+        camAnimActive = true;
+      }
+    };
+
+    animateCameraToCellRef.current = (targetRow: number, targetCol: number) => {
+      tourRunning = false;
+      tourIntroActive = false;
+      const { x, z } = gridToWorld(targetRow, targetCol, rows, cols);
+      const groundY = elevToWorldY(liveTerrain.elevations[targetRow * cols + targetCol], liveTerrain.minElevation);
+      const desiredTarget: readonly [number, number, number] = [x, groundY + 0.35, z];
+      const desiredPos: readonly [number, number, number] = [x + 5.8, groundY + 7.4, z + 8.6];
+      const safe = sanitizeCameraGoal(desiredPos, desiredTarget, sampleGroundYAtWorld, 1.25, 2.6);
+      if (isSoftwareGl) {
+        camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
+        controls.target.set(safe.target.x, safe.target.y, safe.target.z);
+        camera.lookAt(controls.target);
+        syncOrbitControlsOnce();
+        lastLabelSyncMs = 0;
+      } else {
+        camStartPos.x = camera.position.x;
+        camStartPos.y = camera.position.y;
+        camStartPos.z = camera.position.z;
+        camStartTarget.x = controls.target.x;
+        camStartTarget.y = controls.target.y;
+        camStartTarget.z = controls.target.z;
+        camGoalPos.x = safe.pos.x;
+        camGoalPos.y = safe.pos.y;
+        camGoalPos.z = safe.pos.z;
+        camGoalTarget.x = safe.target.x;
+        camGoalTarget.y = safe.target.y;
+        camGoalTarget.z = safe.target.z;
+        camAnimElapsedSec = 0;
+        camAnimActive = true;
+      }
+    };
+
+    animateCameraToSocavonRef.current = (socavonId: string) => {
+      const anchor = realisticSocavones.getAnchorWorld(socavonId);
+      if (!anchor) return;
+      tourRunning = false;
+      tourIntroActive = false;
+      const desiredTarget: readonly [number, number, number] = [anchor.x, anchor.y + 0.08, anchor.z];
+      const desiredPos: readonly [number, number, number] = [
+        anchor.x + 1.55,
+        anchor.y + 1.85,
+        anchor.z + 2.05,
+      ];
+      const safe = sanitizeCameraGoal(desiredPos, desiredTarget, sampleGroundYAtWorld, 0.55, 1.0);
       if (isSoftwareGl) {
         camera.position.set(safe.pos.x, safe.pos.y, safe.pos.z);
         controls.target.set(safe.target.x, safe.target.y, safe.target.z);
@@ -3638,6 +4498,7 @@ export function TerrainViewport3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (introPhaseRef.current !== 'active') return;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3660,10 +4521,8 @@ export function TerrainViewport3D({
       const h = container.clientHeight || 720;
       camera.aspect = w / Math.max(1, h);
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(isBufferSuspended ? 0.5 : activePixelRatio);
       renderer.setSize(w, h);
-      if (composer) {
-        composer.setSize(w, h);
-      }
       lastLabelSyncMs = 0;
     };
     window.addEventListener('resize', onResize);
@@ -3672,10 +4531,19 @@ export function TerrainViewport3D({
       renderer.compile(scene, camera);
     }
     updateDynamicScene();
-    tick();
+    if (pausedRef.current || document.hidden) {
+      syncSuspendState();
+    } else {
+      tick();
+    }
 
     return () => {
       disposed = true;
+      loopActive = false;
+      resumeLoopRef.current = null;
+      syncSuspendStateRef.current = null;
+      applyTerrainElevationRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', onResize);
@@ -3685,69 +4553,80 @@ export function TerrainViewport3D({
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
-      composer?.dispose();
+
+      // Dispose all explicit subsystem bundles & GPU textures cleanly
       skyEnv.dispose();
+      cerroBomboli.dispose();
+      urbanPlainTex.dispose();
       andeanHills.dispose();
       roadNetwork.dispose();
       textures.dispose();
-      skyGeo.dispose();
-      skyMat.dispose();
-      valleyGeo.dispose();
-      valleyMat.dispose();
-      terrainGeo.dispose();
-      terrainMat.dispose();
       orthoTexture?.dispose();
-      wallGeo.dispose();
-      wallCommMat.dispose();
-      wallResMat.dispose();
-      wallModMat.dispose();
-      buildingTrimGeo.dispose();
-      buildingTrimMat.dispose();
-      contactShadowGeo.dispose();
-      contactShadowMat.dispose();
-      foundationGeo.dispose();
-      foundationMat.dispose();
-      gabledRoofGeo.dispose();
-      gabledRoofMat.dispose();
-      terraceRoofGeo.dispose();
-      terraceRoofMat.dispose();
-      waterTankGeo.dispose();
-      waterTankMat.dispose();
-      trunkGeo.dispose();
-      trunkMat.dispose();
-      crownGeo.dispose();
-      crownMat.dispose();
-      boulderGeo.dispose();
-      boulderMat.dispose();
-      bushGeo.dispose();
-      bushMat.dispose();
-      grassGeo.dispose();
-      grassMat.dispose();
-      waterGeo.dispose();
-      waterMat.dispose();
       waterDepthTex.dispose();
-      for (const cp of volumetricClouds) {
-        cp.mat.dispose();
-      }
-      rainGeo.dispose();
-      rainMat.dispose();
-      splashGeo.dispose();
-      splashMat.dispose();
-      lightningGeo.dispose();
-      lightningMat.dispose();
+      poveContainment.dispose();
+      realisticSocavones.dispose();
+      gravityPhysics.dispose();
+      cloudBaseMat.dispose();
+      cloudCrownMat.dispose();
+
+      // Recursive scene sweep catches every bridge, landmark, vehicle, pedestrian, boardwalk & mesh buffer
+      disposeObject3D(scene, { disposeTextures: false });
+
       renderer.dispose();
+      renderer.forceContextLoss();
+      container.innerHTML = '';
     };
+  }, []);
+
+  useEffect(() => {
+    if (!hasMountedTerrainRef.current) {
+      hasMountedTerrainRef.current = true;
+      return;
+    }
+    applyTerrainElevationRef.current?.(terrain);
   }, [terrain]);
 
   useEffect(() => {
     updateDynamicSceneRef.current?.();
-  }, [flood, riverRiseM, rain24hMm, liveWeather, useLiveWeatherAtmo, selectedPoint, route, shelters]);
+  }, [
+    flood,
+    riverRiseM,
+    rain24hMm,
+    liveWeather,
+    useLiveWeatherAtmo,
+    manualHour,
+    selectedPoint,
+    route,
+    shelters,
+    repairedSocavonIds,
+    showSocavones,
+  ]);
 
   useEffect(() => {
     if (cameraTrigger > 0) {
       animateCameraToRef.current?.(cameraPreset);
     }
   }, [cameraPreset, cameraTrigger]);
+
+  useEffect(() => {
+    if (focusTrigger > 0 && focusPoint) {
+      animateCameraToCellRef.current?.(focusPoint.row, focusPoint.col);
+    }
+  }, [focusPoint, focusTrigger]);
+
+  useEffect(() => {
+    if (focusSocavonTrigger > 0 && focusSocavonId) {
+      animateCameraToSocavonRef.current?.(focusSocavonId);
+    }
+  }, [focusSocavonId, focusSocavonTrigger]);
+
+  useEffect(() => {
+    syncSuspendStateRef.current?.();
+  }, [paused]);
+
+  useEffect(() => {
+    syncIntroPhaseRef.current?.(introPhase);
+  }, [introPhase]);
 
   useEffect(() => {
     setAutoTourActiveRef.current?.(autoTourActive);
@@ -3784,9 +4663,11 @@ export function TerrainViewport3D({
                 transform: `translate(${Math.round(l.x)}px, ${Math.round(l.y)}px) translate(-50%, -100%)`,
               }}
               className={`absolute top-0 left-0 px-2 py-0.5 text-[11px] font-medium rounded border whitespace-nowrap ${
-                l.kind === 'user'
-                  ? 'bg-slate-900 text-white border-slate-700 z-20'
-                  : 'bg-white/95 text-slate-800 border-slate-300 z-10'
+                l.kind === 'socavon'
+                  ? 'bg-amber-950/95 text-amber-200 border-amber-500/70 font-semibold z-20'
+                  : l.kind === 'user'
+                    ? 'bg-slate-900 text-white border-slate-700 z-20'
+                    : 'bg-white/95 text-slate-800 border-slate-300 z-10'
               }`}
             >
               {l.text}
